@@ -338,6 +338,9 @@ exports.activateVersion = async (req, res) => {
     }
 
     doc.isActive = true;
+    if (req.body && req.body.startDate) {
+      doc.startDate = new Date(req.body.startDate);
+    }
     doc.updatedBy = req.user?._id || req.user?.id;
     await doc.save();
 
@@ -417,6 +420,28 @@ exports.simulateVersion = async (req, res) => {
       { id: 'preset_D', label: 'D. Amsterdam -> London (25 m³)', job: pricingEngine.PRESETS.D },
     ];
 
+    if (mongoose.connection.readyState === 1) {
+      try {
+        const Finance = require('../models/finance');
+        const recentQuotes = await Finance.find({ 'calculationBasis.job': { $exists: true, $ne: null } })
+          .select('_id index calculationBasis.job total')
+          .sort({ createdAt: -1 })
+          .limit(20)
+          .lean();
+        recentQuotes.forEach((q) => {
+          if (q.calculationBasis && q.calculationBasis.job) {
+            sampleJobs.push({
+              id: String(q._id),
+              label: `Quote ${q.index || String(q._id).slice(-6)} (${q.calculationBasis.job.m3 || '?'} m³)`,
+              job: q.calculationBasis.job,
+            });
+          }
+        });
+      } catch (qErr) {
+        console.warn('[PricingV3 Simulate] Skipping recent quotes query:', qErr.message);
+      }
+    }
+
     if (Array.isArray(customJobs)) {
       customJobs.slice(0, 20).forEach((item, idx) => {
         if (item && item.job) {
@@ -429,25 +454,30 @@ exports.simulateVersion = async (req, res) => {
       });
     }
 
-    const simulations = sampleJobs.map((sample) => {
-      const act = pricingEngine.calc(activeSettings, sample.job);
-      const drf = pricingEngine.calc(draftSettings, sample.job);
-      const delta = round2(drf.vastShow - act.vastShow);
-      const deltaPct = act.vastShow > 0 ? round2((delta / act.vastShow) * 100) : 0;
+    const simulations = [];
+    for (const sample of sampleJobs) {
+      try {
+        const act = pricingEngine.calc(activeSettings, sample.job);
+        const drf = pricingEngine.calc(draftSettings, sample.job);
+        const delta = round2(drf.vastShow - act.vastShow);
+        const deltaPct = act.vastShow > 0 ? round2((delta / act.vastShow) * 100) : 0;
 
-      return {
-        id: sample.id,
-        label: sample.label,
-        activeFixedPrice: round2(act.vastShow),
-        draftFixedPrice: round2(drf.vastShow),
-        delta,
-        deltaPercent: deltaPct,
-        activeCost: round2(act.kost),
-        draftCost: round2(drf.kost),
-        activeMarginPercent: round2(act.margeVast * 100),
-        draftMarginPercent: round2(drf.margeVast * 100),
-      };
-    });
+        simulations.push({
+          id: sample.id,
+          label: sample.label,
+          activeFixedPrice: round2(act.vastShow),
+          draftFixedPrice: round2(drf.vastShow),
+          delta,
+          deltaPercent: deltaPct,
+          activeCost: round2(act.kost),
+          draftCost: round2(drf.kost),
+          activeMarginPercent: round2(act.margeVast * 100),
+          draftMarginPercent: round2(drf.margeVast * 100),
+        });
+      } catch (simItemErr) {
+        console.warn(`[PricingV3 Simulate] Skipping sample ${sample.id}:`, simItemErr.message);
+      }
+    }
 
     return res.status(200).json({
       success: true,

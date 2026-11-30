@@ -128,6 +128,10 @@ const jodScheduleSchema = new mongoose.Schema({
     colliCount: { type: Number, default: 0 },
     colliNotes: { type: String, default: '' },
   },
+  calculationBasis: {
+    type: Schema.Types.Mixed,
+    default: null,
+  },
 }, { timestamps: true });
 
 jodScheduleSchema.pre('save', async function () {

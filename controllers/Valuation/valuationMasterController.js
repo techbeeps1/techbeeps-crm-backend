@@ -222,6 +222,26 @@ exports.valuationMaster = async (req, res) => {
       };
 
       const offerPayload = sanitizeOfferPayload(offer);
+
+      // Attach Engine v3 calculationBasis & marginApproval when pricingJob is provided
+      const incomingPricingJob = req.body.pricingJob || offer?.pricingJob || req.body.job?.pricingJob;
+      if (incomingPricingJob && typeof incomingPricingJob === 'object') {
+        try {
+          const pricingEngine = require("../../services/pricingEngineV3Service");
+          const activeSettings = await pricingEngine.resolveSettingsAsync();
+          const overrideExVat = offerPayload.discountedPrice > 0 ? offerPayload.discountedPrice : offerPayload.subTotal;
+          const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(incomingPricingJob, overrideExVat, activeSettings);
+          offerPayload.calculationBasis = evalResult.calculationBasis;
+          offerPayload.marginApproval = evalResult.marginApproval;
+          if (job) {
+            job.calculationBasis = evalResult.calculationBasis;
+            await job.save();
+          }
+        } catch (v3Err) {
+          console.warn("[ValuationMaster] Engine v3 basis evaluation skipped:", v3Err.message);
+        }
+      }
+
       const validOfferId = offer?._id && mongoose.Types.ObjectId.isValid(offer._id) ? offer._id : null;
 
       if (validOfferId) {

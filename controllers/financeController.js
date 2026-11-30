@@ -339,6 +339,19 @@ exports.updateInvoice = async (req, res) => {
 
     let payloadToSave = await sanitizeFinancePayload(updatedData);
 
+    // Task 24: Re-evaluate Engine v3 calculationBasis & marginApproval on quote update
+    const jobPayload = updatedData.pricingJob || existingQuote.calculationBasis?.job;
+    if (jobPayload && typeof jobPayload === 'object') {
+      const pricingEngine = require('../services/pricingEngineV3Service');
+      const activeSettings = await pricingEngine.resolveSettingsAsync(updatedData.settingsOverrides);
+      const effectiveDisc = payloadToSave.discountedPrice !== undefined ? payloadToSave.discountedPrice : existingQuote.discountedPrice;
+      const effectiveSub = payloadToSave.subTotal !== undefined ? payloadToSave.subTotal : existingQuote.subTotal;
+      const overrideExVat = effectiveDisc > 0 ? effectiveDisc : effectiveSub;
+      const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(jobPayload, overrideExVat, activeSettings);
+      payloadToSave.calculationBasis = evalResult.calculationBasis;
+      payloadToSave.marginApproval = evalResult.marginApproval;
+    }
+
     const updatedInvoice = await Finance.findOneAndUpdate(
       query,
       payloadToSave,
@@ -942,6 +955,14 @@ async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, conten
   if (!invoice) {
     return { success: false, statusCode: 404, message: 'Quote not found' };
   }
+  if (invoice.marginApproval && invoice.marginApproval.required && ['PENDING', 'REJECTED'].includes(invoice.marginApproval.status)) {
+    return {
+      success: false,
+      statusCode: 403,
+      errorCode: 'MARGIN_APPROVAL_REQUIRED',
+      message: `Cannot send quotation: margin (${invoice.marginApproval.achievedMarginPercent}%) is below threshold (${invoice.marginApproval.thresholdPercent}%) and requires Admin approval (Status: ${invoice.marginApproval.status}).`,
+    };
+  }
   let company = await CompanyDetails.findOne();
   if (!company) {
     company = {
@@ -1143,6 +1164,8 @@ exports.reviseQuotation = async (req, res) => {
       ignoreRules: targetQuote.ignoreRules,
       jobinput: clonedJobinput,
       items: clonedItems,
+      calculationBasis: targetQuote.calculationBasis || null,
+      marginApproval: targetQuote.marginApproval || { required: false, status: 'NOT_REQUIRED' },
       paid: 0,
       payment: 'Unpaid',
       vat: targetQuote.vat,
