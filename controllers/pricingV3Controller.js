@@ -354,3 +354,198 @@ exports.activateVersion = async (req, res) => {
     });
   }
 };
+
+/**
+ * GET /api/pricing-v3/definitions
+ * Returns structured metadata, labels, units, and bounds for the 22 setting groups.
+ */
+exports.getDefinitions = async (req, res) => {
+  try {
+    const definitions = pricingEngine.getSettingsDefinitions();
+    return res.status(200).json({
+      success: true,
+      count: definitions.length,
+      definitions,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: 'DEFINITIONS_FETCH_ERROR',
+      message: error.message || 'Failed to fetch pricing definitions.',
+    });
+  }
+};
+
+/**
+ * POST /api/pricing-v3/settings/version/:version/simulate
+ * Runs a draft pricing version (or overrides) against canonical presets and recent quotes.
+ */
+exports.simulateVersion = async (req, res) => {
+  try {
+    const vNum = Number(req.params.version);
+    const { settingsOverrides, customJobs } = req.body || {};
+
+    let activeSettings = pricingEngine.getDefaultSettings();
+    let draftDoc = null;
+    if (mongoose.connection.readyState === 1) {
+      const activeDoc = await PricingSettings.findOne({ isActive: true }).sort({ version: -1 }).lean();
+      if (activeDoc && activeDoc.settings) {
+        activeSettings = pricingEngine.resolveSettings(activeDoc.settings);
+      }
+      if (!isNaN(vNum)) {
+        draftDoc = await PricingSettings.findOne({ version: vNum }).lean();
+      }
+    }
+
+    if (!isNaN(vNum) && !draftDoc && !settingsOverrides) {
+      return res.status(404).json({
+        success: false,
+        error: 'VERSION_NOT_FOUND',
+        message: `Pricing settings version ${vNum} was not found.`,
+      });
+    }
+
+    const baseDraft = draftDoc && draftDoc.settings ? draftDoc.settings : activeSettings;
+    const draftSettings = settingsOverrides
+      ? pricingEngine.deepMerge(baseDraft, settingsOverrides)
+      : pricingEngine.resolveSettings(baseDraft);
+
+    const sampleJobs = [
+      { id: 'preset_A', label: 'A. Studio (12 m³)', job: pricingEngine.PRESETS.A },
+      { id: 'preset_B', label: 'B. 3-Room Apt (30 m³)', job: pricingEngine.PRESETS.B },
+      { id: 'preset_C', label: 'C. Family House (50 m³)', job: pricingEngine.PRESETS.C },
+      { id: 'preset_D', label: 'D. Amsterdam -> London (25 m³)', job: pricingEngine.PRESETS.D },
+    ];
+
+    if (Array.isArray(customJobs)) {
+      customJobs.slice(0, 20).forEach((item, idx) => {
+        if (item && item.job) {
+          sampleJobs.push({
+            id: item.id || `quote_${idx + 1}`,
+            label: item.label || `Quote #${idx + 1}`,
+            job: item.job,
+          });
+        }
+      });
+    }
+
+    const simulations = sampleJobs.map((sample) => {
+      const act = pricingEngine.calc(activeSettings, sample.job);
+      const drf = pricingEngine.calc(draftSettings, sample.job);
+      const delta = round2(drf.vastShow - act.vastShow);
+      const deltaPct = act.vastShow > 0 ? round2((delta / act.vastShow) * 100) : 0;
+
+      return {
+        id: sample.id,
+        label: sample.label,
+        activeFixedPrice: round2(act.vastShow),
+        draftFixedPrice: round2(drf.vastShow),
+        delta,
+        deltaPercent: deltaPct,
+        activeCost: round2(act.kost),
+        draftCost: round2(drf.kost),
+        activeMarginPercent: round2(act.margeVast * 100),
+        draftMarginPercent: round2(drf.margeVast * 100),
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      version: !isNaN(vNum) ? vNum : 'overrides',
+      count: simulations.length,
+      simulations,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: 'SIMULATION_ERROR',
+      message: error.message || 'Failed to simulate pricing version.',
+    });
+  }
+};
+
+/**
+ * GET /api/pricing-v3/settings/diff/:versionA/:versionB
+ * Compares two pricing versions key-by-key.
+ */
+exports.diffVersions = async (req, res) => {
+  try {
+    const vA = Number(req.params.versionA);
+    const vB = Number(req.params.versionB);
+    if (isNaN(vA) || isNaN(vB)) {
+      return res.status(400).json({
+        success: false,
+        error: 'INVALID_VERSION',
+        message: 'Both versionA and versionB must be valid numbers.',
+      });
+    }
+
+    const docA = await PricingSettings.findOne({ version: vA }).lean();
+    const docB = await PricingSettings.findOne({ version: vB }).lean();
+
+    if (!docA || !docB) {
+      return res.status(404).json({
+        success: false,
+        error: 'VERSION_NOT_FOUND',
+        message: `One or both pricing versions (${vA}, ${vB}) were not found.`,
+      });
+    }
+
+    const differences = pricingEngine.diffSettings(docA.settings, docB.settings);
+    return res.status(200).json({
+      success: true,
+      versionA: vA,
+      versionB: vB,
+      diffCount: differences.length,
+      differences,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: 'DIFF_ERROR',
+      message: error.message || 'Failed to diff pricing versions.',
+    });
+  }
+};
+
+/**
+ * POST /api/pricing-v3/quotes/:id/approve-margin
+ * Admin approves or rejects a low-margin (<10%) quote override.
+ */
+exports.approveQuoteMargin = async (req, res) => {
+  try {
+    const Finance = require('../models/finance');
+    const { decision, notes } = req.body || {};
+    const status = decision === 'REJECT' ? 'REJECTED' : 'APPROVED';
+
+    const quote = await Finance.findById(req.params.id);
+    if (!quote) {
+      return res.status(404).json({
+        success: false,
+        error: 'QUOTE_NOT_FOUND',
+        message: 'Quote not found.',
+      });
+    }
+
+    quote.marginApproval = quote.marginApproval || {};
+    quote.marginApproval.status = status;
+    quote.marginApproval.approvedBy = req.user?._id || req.user?.id;
+    quote.marginApproval.approvedAt = new Date();
+    if (notes) quote.marginApproval.notes = notes;
+    quote.markModified('marginApproval');
+
+    await quote.save();
+
+    return res.status(200).json({
+      success: true,
+      message: `Quote margin ${status.toLowerCase()} successfully.`,
+      marginApproval: quote.marginApproval,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: 'MARGIN_APPROVAL_ERROR',
+      message: error.message || 'Failed to process margin approval.',
+    });
+  }
+};

@@ -42,6 +42,24 @@ const financeSchema = new mongoose.Schema({
   note: { type: String },
   ignoreRules: { type: String },
   jobinput: { type: dynamicSchema, default: {} },
+  calculationBasis: {
+    type: Schema.Types.Mixed,
+    default: null,
+  },
+  marginApproval: {
+    required: { type: Boolean, default: false },
+    status: {
+      type: String,
+      enum: ['NOT_REQUIRED', 'PENDING', 'APPROVED', 'REJECTED'],
+      default: 'NOT_REQUIRED',
+    },
+    achievedMarginPercent: { type: Number },
+    thresholdPercent: { type: Number, default: 10 },
+    requestedAt: { type: Date },
+    approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    approvedAt: { type: Date },
+    notes: { type: String },
+  },
   items: [{
     salesgroup: {
       type: Schema.Types.ObjectId,

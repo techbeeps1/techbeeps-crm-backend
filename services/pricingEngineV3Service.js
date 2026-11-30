@@ -155,6 +155,93 @@ function isValidClockTime(t) {
   return !!match;
 }
 
+/**
+ * Step 1: Volume Calculation (V)
+ * Formula per PDF (Page 6):
+ * V = sum of the furniture (m³ per furniture type, group 6) + boxes × volume per box (group 6: S.extra.doos_m3)
+ * or the m³ from the AI scan or from the surveyor.
+ *
+ * @param {Object} input Job payload or item configuration
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Volume breakdown: { volume, source, furnitureVolume, boxesVolume, boxCount, boxVolumeRate }
+ */
+function calculateVolume(input, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!input || typeof input !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate volume.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'input',
+    });
+  }
+
+  // If explicit m3 is provided (surveyor / AI scan / direct input)
+  if (input.m3 !== undefined && input.m3 !== null && input.m3 !== '') {
+    if (typeof input.m3 === 'string' && (input.m3.trim() === '' || isNaN(Number(input.m3)))) {
+      throw new PricingValidationError(`Volume (m3) must be a valid number, received: "${input.m3}"`, {
+        code: 'INVALID_VOLUME',
+        field: 'm3',
+        probe: 'N16-01',
+      });
+    }
+    const val = Number(input.m3);
+    if (isNaN(val) || !isFinite(val)) {
+      throw new PricingValidationError(`Volume (m3) must be a numeric value, received: ${input.m3}`, {
+        code: 'INVALID_VOLUME',
+        field: 'm3',
+        probe: 'N16-01',
+      });
+    }
+    if (val < 0) {
+      throw new PricingValidationError(`Volume (m3) cannot be negative, received: ${val}`, {
+        code: 'INVALID_VOLUME',
+        field: 'm3',
+        probe: 'N16-05',
+      });
+    }
+    return {
+      volume: val,
+      source: input.volumeSource || 'surveyor_or_ai_scan',
+      furnitureVolume: 0,
+      boxesVolume: 0,
+      boxCount: 0,
+      boxVolumeRate: Number(S.extra && S.extra.doos_m3 !== undefined ? S.extra.doos_m3 : 0.1),
+    };
+  }
+
+  // Otherwise calculate from furniture items + boxes
+  let furnitureVolume = 0;
+  if (Array.isArray(input.meubels)) {
+    for (const item of input.meubels) {
+      if (!item) continue;
+      let itemM3 = 0;
+      if (typeof item.m3 === 'number') {
+        itemM3 = item.m3;
+      } else {
+        const cat = (S.meubels || []).find(m => m.id === item.id || m.id === item.type);
+        itemM3 = cat && typeof cat.m3 === 'number' ? cat.m3 : (item.m3 ? Number(item.m3) : 0);
+      }
+      const count = Number(item.n || item.count || item.qty || 1);
+      if (itemM3 > 0 && count > 0) {
+        furnitureVolume += itemM3 * count;
+      }
+    }
+  }
+
+  const boxCount = Number(input.inpak || input.dozen || input.boxes || 0);
+  const boxVolumeRate = Number(S.extra && S.extra.doos_m3 !== undefined ? S.extra.doos_m3 : 0.1);
+  const boxesVolume = Math.max(0, boxCount * boxVolumeRate);
+
+  const totalVolume = Math.round((furnitureVolume + boxesVolume) * 100) / 100;
+  return {
+    volume: totalVolume,
+    source: 'calculated_items_and_boxes',
+    furnitureVolume: Math.round(furnitureVolume * 100) / 100,
+    boxesVolume: Math.round(boxesVolume * 100) / 100,
+    boxCount,
+    boxVolumeRate,
+  };
+}
+
 // 'HH:MM' -> hours as a number; empty or invalid -> null
 function tijdU(t) { if (t === '' || t === null || t === undefined) return null; if (typeof t === 'number') return t; const m = String(t).match(/^(\d{1,2}):(\d{2})/); return m ? Number(m[1]) + Number(m[2]) / 60 : null; }
 function vensterU(v) { if (!v) return null; const a = tijdU(v.van), b = tijdU(v.tot); if (a === null || b === null || a === b) return null; return b > a ? b - a : b + 24 - a; }
@@ -341,6 +428,154 @@ function adresFactor(ad, S) {
   if (ad.smal) x += num(f.smal_pct) / 100;
   return x;
 }
+
+/**
+ * Step 2: Loading and Unloading Hours
+ * Formula per PDF (Page 7):
+ * Each address counts with the volume loaded or unloaded there, times that address's factor (5).
+ * Main loading address = V − the volume at extra loading addresses;
+ * Main unloading address = V − the volume at extra unloading addresses.
+ * Working hours = (sum of the loading side + sum of the unloading side) ÷ 2 ÷ productivity (4).
+ * Without extra stops this equals V ÷ productivity × the average of the two address factors.
+ * Address factor = 1 + stairs per floor × floors + lift + walking distance + parking + narrow stairs (5).
+ *
+ * @param {Object} job Job payload with laad, los, stops, m3
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Detailed breakdown of address factors, weighted volumes and loading/unloading hours
+ */
+function calculateLoadingUnloadingHours(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  const volInfo = calculateVolume(job, S);
+  const m3 = volInfo.volume;
+  const P = Math.max(num(S.prod.m3_per_manuur), 0.01);
+
+  const fA = adresFactor(job.laad, S);
+  const fB = adresFactor(job.los, S);
+
+  let stopLaadM3 = 0, stopLosM3 = 0, stopLaadW = 0, stopLosW = 0;
+  const stops = (job.stops || []).filter(Boolean);
+  const stopsDetails = [];
+
+  for (const s of stops) {
+    const fs = adresFactor(s, S);
+    const v = Math.max(0, num(s.m3));
+    if (s.soort === 'los') {
+      stopLosM3 += v;
+      stopLosW += v * fs;
+    } else {
+      stopLaadM3 += v;
+      stopLaadW += v * fs;
+    }
+    stopsDetails.push({
+      naam: s.naam || '',
+      soort: s.soort || 'laad',
+      m3: v,
+      factor: Math.round(fs * 1000) / 1000,
+      weightedVolume: Math.round(v * fs * 100) / 100,
+    });
+  }
+
+  const hoofdLaad = Math.max(0, m3 - stopLaadM3);
+  const hoofdLos = Math.max(0, m3 - stopLosM3);
+
+  const laadW = hoofdLaad * fA + stopLaadW;
+  const losW = hoofdLos * fB + stopLosW;
+
+  const totalWeightedVolume = (laadW + losW) / 2;
+  const workingHours = totalWeightedVolume / P;
+
+  const averageFactor = stops.length === 0 ? (fA + fB) / 2 : totalWeightedVolume / (m3 || 1);
+
+  return {
+    volume: m3,
+    productivity: P,
+    factorLoading: Math.round(fA * 1000) / 1000,
+    factorUnloading: Math.round(fB * 1000) / 1000,
+    averageFactor: Math.round(averageFactor * 1000) / 1000,
+    mainLoadingVolume: Math.round(hoofdLaad * 100) / 100,
+    mainUnloadingVolume: Math.round(hoofdLos * 100) / 100,
+    loadingSideWeighted: Math.round(laadW * 100) / 100,
+    unloadingSideWeighted: Math.round(losW * 100) / 100,
+    workingHours: Math.round(workingHours * 1000) / 1000,
+    stops: stopsDetails,
+  };
+}
+
+/**
+ * Step 3: Extra Hours (Disassembly, Assembly & Packing)
+ * Formula per PDF (Page 7):
+ * (Disassembly and assembly minutes per furniture type × pieces + packing and unpacking minutes × boxes) ÷ 60 (group 6).
+ *
+ * @param {Object} job Job payload with meubels, inpak, uitpak
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Detailed breakdown: disassemblyMinutes, assemblyMinutes, packingMinutes, unpackingMinutes, totalMinutes, extraHours
+ */
+function calculateExtraHours(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate extra hours.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  let disassemblyMinutes = 0;
+  let assemblyMinutes = 0;
+  const furnitureBreakdown = [];
+
+  for (const item of (job.meubels || [])) {
+    if (!item) continue;
+    const cat = (S.meubels || []).find(y => y.id === item.type || y.id === item.id);
+    const demMinutesPerPiece = cat ? num(cat.dem) : (item.demMin ? num(item.demMin) : 0);
+    const monMinutesPerPiece = cat ? num(cat.mon) : (item.monMin ? num(item.monMin) : 0);
+
+    const demCount = num(item.dem);
+    const monCount = num(item.mon);
+
+    const itemDemMin = demCount * demMinutesPerPiece;
+    const itemMonMin = monCount * monMinutesPerPiece;
+
+    disassemblyMinutes += itemDemMin;
+    assemblyMinutes += itemMonMin;
+
+    furnitureBreakdown.push({
+      id: item.type || item.id,
+      name: cat ? cat.naam : (item.name || item.id || 'Custom item'),
+      disassemblyPieces: demCount,
+      disassemblyRateMinutes: demMinutesPerPiece,
+      disassemblyMinutes: itemDemMin,
+      assemblyPieces: monCount,
+      assemblyRateMinutes: monMinutesPerPiece,
+      assemblyMinutes: itemMonMin,
+    });
+  }
+
+  const packingRate = S.extra && S.extra.inpak_min !== undefined ? num(S.extra.inpak_min) : 6;
+  const unpackingRate = S.extra && S.extra.uitpak_min !== undefined ? num(S.extra.uitpak_min) : 5;
+
+  const packingBoxes = num(job.inpak);
+  const unpackingBoxes = num(job.uitpak);
+
+  const packingMinutes = packingBoxes * packingRate;
+  const unpackingMinutes = unpackingBoxes * unpackingRate;
+
+  const totalMinutes = disassemblyMinutes + assemblyMinutes + packingMinutes + unpackingMinutes;
+  const extraHours = totalMinutes / 60;
+
+  return {
+    disassemblyMinutes,
+    assemblyMinutes,
+    packingMinutes,
+    unpackingMinutes,
+    packingBoxes,
+    unpackingBoxes,
+    packingRateMinutesPerBox: packingRate,
+    unpackingRateMinutesPerBox: unpackingRate,
+    totalMinutes,
+    extraHours: Math.round(extraHours * 1000) / 1000,
+    furnitureBreakdown,
+  };
+}
 function wagenModus(w) { return w.verkoop_modus === 'vast' ? 'uur_km' : (w.verkoop_modus || 'afgeleid'); }
 // truck cost and selling price: hours = deployed hours per truck, km per truck, days = deployment days
 function wagenPrijs(w, n, uren, urenB, km, kmVerkoop, dagen, m) {
@@ -364,6 +599,250 @@ function minPloegSpecials(S, K) {
   for (const x of (K.specials || [])) { const t = (S.specials || []).find(y => y.id === x.id); if (!t || !num(x.n)) continue; if (num(t.min_ploeg) > n) { n = num(t.min_ploeg); naam = t.naam; } }
   return { n, naam };
 }
+
+/**
+ * Step 4: Special Items, Handyman Services & Auto-Helpers
+ * Formula per PDF (Page 7):
+ * Pieces × man-hours per special item (group 7) + pieces × minutes per service ÷ 60 (group 8).
+ * These hours count towards the duration; cost and price are listed separately.
+ * If an item needs more people than the crew (minimum crew, group 7), the engine adds helpers:
+ * shortfall × hours per job (group 2: S.ploeg.hulp_uren).
+ * If group 2 is set to warn only, there is no helper, only a warning.
+ *
+ * @param {Object} job Job payload with specials, diensten, ploeg, profiel
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Complete breakdown of specials, services, auto-helpers, minimum crew and costs
+ */
+function calculateSpecialItemsAndServices(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate special items and services.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const prof = S.profielen.find(p => p.id === job.profiel) || S.profielen[0];
+  const m = margeVan(S, prof ? prof.id : 'part');
+  const kM = kostManuur(S).waarde;
+  const ploeg = Math.max(1, Math.round(num(job.ploeg || 2)));
+
+  let spU = 0, spKost = 0, spVerkoop = 0;
+  const spLijst = [];
+
+  for (const x of (job.specials || [])) {
+    if (!x || !num(x.n)) continue;
+    const t = (S.specials || []).find(y => y.id === x.id);
+    if (!t) continue;
+
+    const count = num(x.n);
+    const u = count * num(t.manuren);
+    spU += u;
+
+    const kost = u * kM + count * num(t.mat);
+    const vk = t.verkoop_modus === 'vast' ? count * num(t.vast) : kost / (1 - m);
+
+    spKost += kost;
+    spVerkoop += vk;
+    spLijst.push({
+      id: t.id,
+      name: t.naam,
+      count,
+      hours: u,
+      minCrew: num(t.min_ploeg),
+      materialCost: count * num(t.mat),
+      cost: Math.round(kost * 100) / 100,
+      selling: Math.round(vk * 100) / 100,
+      mode: t.verkoop_modus || 'afgeleid',
+    });
+  }
+
+  let dnU = 0, dnKost = 0, dnVerkoop = 0;
+  const dnLijst = [];
+
+  for (const x of (job.diensten || [])) {
+    if (!x || !num(x.n)) continue;
+    const t = (S.diensten || []).find(y => y.id === x.id);
+    if (!t) continue;
+
+    const count = num(x.n);
+    const u = count * num(t.min) / 60;
+    dnU += u;
+
+    const kost = u * kM + count * num(t.mat);
+    const vk = t.verkoop_modus === 'vast' ? count * num(t.vast) : kost / (1 - m);
+
+    dnKost += kost;
+    dnVerkoop += vk;
+    dnLijst.push({
+      id: t.id,
+      name: t.naam,
+      count,
+      minutes: count * num(t.min),
+      hours: Math.round(u * 1000) / 1000,
+      materialCost: count * num(t.mat),
+      cost: Math.round(kost * 100) / 100,
+      selling: Math.round(vk * 100) / 100,
+      mode: t.verkoop_modus || 'afgeleid',
+    });
+  }
+
+  // Check largest minimum crew requirement
+  const minSp = minPloegSpecials(S, job);
+  const shortfall = Math.max(0, minSp.n - ploeg);
+  const isWarnOnly = S.ploeg.special_tekort === 'waarschuw';
+  const helperHours = (!isWarnOnly && shortfall > 0) ? shortfall * num(S.ploeg.hulp_uren) : 0;
+  const helperCost = helperHours * kM;
+  const helperSelling = helperCost / (1 - m);
+
+  return {
+    specialItems: spLijst,
+    totalSpecialHours: Math.round(spU * 1000) / 1000,
+    totalSpecialCost: Math.round(spKost * 100) / 100,
+    totalSpecialSelling: Math.round(spVerkoop * 100) / 100,
+    services: dnLijst,
+    totalServiceHours: Math.round(dnU * 1000) / 1000,
+    totalServiceCost: Math.round(dnKost * 100) / 100,
+    totalServiceSelling: Math.round(dnVerkoop * 100) / 100,
+    largestMinimumCrewItem: minSp.naam || null,
+    minimumCrewRequired: minSp.n,
+    crew: ploeg,
+    crewShortfall: shortfall,
+    isWarnOnly,
+    helpersCount: !isWarnOnly ? shortfall : 0,
+    helperHoursPerShortfall: num(S.ploeg.hulp_uren),
+    helperHours: Math.round(helperHours * 1000) / 1000,
+    helperCost: Math.round(helperCost * 100) / 100,
+    helperSelling: Math.round(helperSelling * 100) / 100,
+  };
+}
+
+/**
+ * Step 5: Waiting, Stops, Detours, Customs Border & Rush Hour
+ * Formula per PDF (Page 7):
+ * Waiting time = waiting minutes + number of extra stops × fixed time per stop (group 9)
+ *               + border crossings with customs × waiting time at the border (group 11).
+ * Drive time = (route minutes + detour minutes of the stops) × 1.2 in rush hour (group 9).
+ * Route km = route km + detour km of the stops.
+ *
+ * @param {Object} job Job payload with wacht_min, extra_stops, stops, land_van, land_naar, route_min, route_km, spits
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Complete breakdown of stops, detours, waiting hours, rush hour driving and total route km
+ */
+function calculateTravelWaitingAndStops(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate travel and stops.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const stops = (job.stops || []).filter(Boolean);
+  const nStops = stops.length + num(job.extra_stops);
+
+  let omrijMin = 0;
+  let omrijKm = 0;
+  let stopKosten = 0;
+  for (const s of stops) {
+    omrijMin += num(s.omrij_min);
+    omrijKm += num(s.omrij_km);
+    stopKosten += num(s.kosten);
+  }
+
+  const intl = S.internationaal || {};
+  const douaneN = (job.land_van === 'buiten' ? 1 : 0) + (job.land_naar === 'buiten' ? 1 : 0);
+  const borderWaitingMinutesPerCrossing = num(intl.grens_wacht_min !== undefined ? intl.grens_wacht_min : 60);
+  const grensMin = douaneN * borderWaitingMinutesPerCrossing;
+  const grensU = grensMin / 60;
+
+  const fixedTimePerStopMin = num(S.reis && S.reis.stop_min !== undefined ? S.reis.stop_min : 20);
+  const stopsWaitingMin = nStops * fixedTimePerStopMin;
+  const clientWaitingMin = num(job.wacht_min);
+
+  const totalWaitingMinutes = clientWaitingMin + stopsWaitingMin + grensMin;
+  const totalWaitingHours = totalWaitingMinutes / 60;
+
+  const spitsPct = num(S.reis && S.reis.spits_pct !== undefined ? S.reis.spits_pct : 20);
+  const spitsMultiplier = job.spits ? 1 + spitsPct / 100 : 1.0;
+
+  const baseRouteMinutes = num(job.route_min);
+  const effectiveDrivingMinutes = (baseRouteMinutes + omrijMin) * spitsMultiplier;
+  const effectiveDrivingHours = effectiveDrivingMinutes / 60;
+
+  const baseRouteKm = num(job.route_km);
+  const totalRouteKm = baseRouteKm + omrijKm;
+
+  return {
+    clientWaitingMinutes: clientWaitingMin,
+    extraStopsCount: nStops,
+    fixedTimePerStopMinutes: fixedTimePerStopMin,
+    stopsWaitingMinutes: stopsWaitingMin,
+    borderCrossingsCount: douaneN,
+    borderWaitingMinutesPerCrossing,
+    borderWaitingMinutes: grensMin,
+    borderWaitingHours: grensU,
+    totalWaitingMinutes,
+    totalWaitingHours: Math.round(totalWaitingHours * 1000) / 1000,
+    baseRouteMinutes,
+    detourMinutes: omrijMin,
+    isRushHour: !!job.spits,
+    rushHourMultiplier: spitsMultiplier,
+    effectiveDrivingMinutes: Math.round(effectiveDrivingMinutes * 100) / 100,
+    effectiveDrivingHours: Math.round(effectiveDrivingHours * 1000) / 1000,
+    baseRouteKm,
+    detourKm: omrijKm,
+    totalRouteKm: Math.round(totalRouteKm * 100) / 100,
+    stopCosts: stopKosten,
+  };
+}
+
+/**
+ * Step 6: Driver Rest & Breaks (EU Regulation 561/2006)
+ * Formula per PDF (Page 7):
+ * Per driving day a 45-minute break for each started block of 4.5 hours of driving, the last block not counted (group 10).
+ * A driving day of 4.8 hours therefore has one break.
+ * Breaks count as man-hours only if pay breaks is ON (group 10: S.reis.pauze_betaald).
+ *
+ * @param {number} drivingMinutes Total driving minutes
+ * @param {number} [days=1] Number of operating driving days
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Complete breakdown of breaks per day, total break hours, and paid/unpaid status
+ */
+function calculateDriverBreaks(drivingMinutes, days = 1, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  const totalMin = Math.max(0, num(drivingMinutes));
+  const numDays = Math.max(1, Math.round(num(days || 1)));
+  const minPerDay = totalMin / numDays;
+
+  const pauzeNa = Math.max(30, num(S.reis && S.reis.pauze_na_min !== undefined ? S.reis.pauze_na_min : 270));
+  const pauzeDuurMin = num(S.reis && S.reis.pauze_min !== undefined ? S.reis.pauze_min : 45);
+  const pauzeDuurHours = pauzeDuurMin / 60;
+
+  // EU Reg 561/2006: started block of pauzeNa (4.5h), last block not counted
+  const breaksPerDay = Math.max(0, Math.ceil(minPerDay / pauzeNa - 1e-9) - 1);
+  const totalBreaks = breaksPerDay * numDays;
+  const breakHoursPerDay = breaksPerDay * pauzeDuurHours;
+  const totalBreakHours = totalBreaks * pauzeDuurHours;
+
+  const isPaid = !!(S.reis && S.reis.pauze_betaald);
+
+  return {
+    totalDrivingMinutes: Math.round(totalMin * 100) / 100,
+    totalDrivingHours: Math.round((totalMin / 60) * 1000) / 1000,
+    days: numDays,
+    drivingMinutesPerDay: Math.round(minPerDay * 100) / 100,
+    drivingHoursPerDay: Math.round((minPerDay / 60) * 1000) / 1000,
+    breakIntervalMinutes: pauzeNa,
+    breakDurationMinutes: pauzeDuurMin,
+    breakDurationHours: pauzeDuurHours,
+    breaksPerDay,
+    totalBreaks,
+    breakHoursPerDay: Math.round(breakHoursPerDay * 1000) / 1000,
+    totalBreakHours: Math.round(totalBreakHours * 1000) / 1000,
+    isPaid,
+  };
+}
 // VAT treatment: 'nl' (Dutch rate) | 'nul' (0%) | 'verlegd' (reverse charge) | 'buitenland' (country of departure, OSS)
 function btwRegime(K, prof) {
   if (K.btw_regime && K.btw_regime !== 'auto') return K.btw_regime;
@@ -384,7 +863,8 @@ function calcCore(S, K, f, modus) {
   const ploeg = Math.max(1, Math.round(num(K.ploeg)));
   const fA = adresFactor(K.laad, S), fB = adresFactor(K.los, S);
   // loading and unloading, per address in proportion to the volume loaded or unloaded there
-  const m3 = num(K.m3);
+  const volInfo = calculateVolume(K, S);
+  const m3 = volInfo.volume;
   let stopLaadM3 = 0, stopLosM3 = 0, stopLaadW = 0, stopLosW = 0, omrijMin = 0, omrijKm = 0, stopKosten = 0;
   const stops = (K.stops || []).filter(Boolean);
   for (const s of stops) {
@@ -396,41 +876,32 @@ function calcCore(S, K, f, modus) {
   const laadW = hoofdLaad * fA + stopLaadW, losW = hoofdLos * fB + stopLosW;
   const ll = (laadW + losW) / 2 / P * f;
   const nStops = stops.length + num(K.extra_stops);
-  let demMin = 0, monMin = 0;
-  for (const x of (K.meubels || [])) { const t = S.meubels.find(y => y.id === x.type); if (!t) continue; demMin += num(x.dem) * num(t.dem); monMin += num(x.mon) * num(t.mon); }
-  const inpakMin = num(K.inpak) * num(S.extra.inpak_min), uitpakMin = num(K.uitpak) * num(S.extra.uitpak_min);
-  const extra = (demMin + monMin + inpakMin + uitpakMin) / 60;
+  const extraInfo = calculateExtraHours(K, S);
+  const extra = extraInfo.extraHours;
+  const { disassemblyMinutes: demMin, assemblyMinutes: monMin, packingMinutes: inpakMin, unpackingMinutes: uitpakMin } = extraInfo;
   const kM = kostManuur(S).waarde, loonK = loonkostUur(S);
   // special items and services: own time and own price
-  let spU = 0, spKost = 0, spVerkoop = 0; const spLijst = [];
-  for (const x of (K.specials || [])) { const t = (S.specials || []).find(y => y.id === x.id); if (!t || !num(x.n)) continue;
-    const u = num(x.n) * num(t.manuren); spU += u;
-    const kost = u * kM + num(x.n) * num(t.mat); const vk = t.verkoop_modus === 'vast' ? num(x.n) * num(t.vast) : kost / (1 - m);
-    spKost += kost; spVerkoop += vk; spLijst.push({ naam: t.naam, n: num(x.n), kost, verkoop: vk }); }
-  let dnU = 0, dnKost = 0, dnVerkoop = 0; const dnLijst = [];
-  for (const x of (K.diensten || [])) { const t = (S.diensten || []).find(y => y.id === x.id); if (!t || !num(x.n)) continue;
-    const u = num(x.n) * num(t.min) / 60; dnU += u;
-    const kost = u * kM + num(x.n) * num(t.mat); const vk = t.verkoop_modus === 'vast' ? num(x.n) * num(t.vast) : kost / (1 - m);
-    dnKost += kost; dnVerkoop += vk; dnLijst.push({ naam: t.naam, n: num(x.n), kost, verkoop: vk }); }
-  // minimum crew for special items: helpers or only a warning
-  const minSp = minPloegSpecials(S, K);
-  const tekort = Math.max(0, minSp.n - ploeg);
-  const hulpU = tekort > 0 && S.ploeg.special_tekort !== 'waarschuw' ? tekort * num(S.ploeg.hulp_uren) : 0;
-  const hulpKost = hulpU * kM, hulpVerkoop = hulpKost / (1 - m);
+  const specialsInfo = calculateSpecialItemsAndServices(K, S);
+  const spU = specialsInfo.totalSpecialHours, spKost = specialsInfo.totalSpecialCost, spVerkoop = specialsInfo.totalSpecialSelling, spLijst = specialsInfo.specialItems;
+  const dnU = specialsInfo.totalServiceHours, dnKost = specialsInfo.totalServiceCost, dnVerkoop = specialsInfo.totalServiceSelling, dnLijst = specialsInfo.services;
+  const minSp = { n: specialsInfo.minimumCrewRequired, naam: specialsInfo.largestMinimumCrewItem };
+  const tekort = specialsInfo.crewShortfall;
+  const hulpU = specialsInfo.helperHours, hulpKost = specialsInfo.helperCost, hulpVerkoop = specialsInfo.helperSelling;
   // international: customs and waiting at the border
   const intl = S.internationaal || {};
-  const douaneN = (K.land_van === 'buiten' ? 1 : 0) + (K.land_naar === 'buiten' ? 1 : 0);
+  const travelStopsInfo = calculateTravelWaitingAndStops(K, S);
+  const douaneN = travelStopsInfo.borderCrossingsCount;
   const douaneKost = douaneN * num(intl.douane_kost);
   const douaneVerkoop = intl.douane_verkoop_modus === 'vast' ? douaneN * num(intl.douane_vast) : douaneKost / (1 - m);
-  const grensU = douaneN * num(intl.grens_wacht_min) / 60;
+  const grensU = travelStopsInfo.borderWaitingHours;
   // time on site (crew elapsed time, without driving)
-  const wachtU = num(K.wacht_min) / 60 + nStops * num(S.reis.stop_min) / 60 + grensU;
+  const wachtU = travelStopsInfo.totalWaitingHours;
   const werk = ll + extra;
   const werkU = (werk + spU + dnU) / ploeg + wachtU;
   // driving, breaks and days
-  const spitsF = K.spits ? 1 + num(S.reis.spits_pct) / 100 : 1;
-  const rijMin = (num(K.route_min) + omrijMin) * spitsF, rijU = rijMin / 60;
-  const routeKm = num(K.route_km) + omrijKm;
+  const rijMin = travelStopsInfo.effectiveDrivingMinutes;
+  const rijU = travelStopsInfo.effectiveDrivingHours;
+  const routeKm = travelStopsInfo.totalRouteKm;
   const pauzeNa = Math.max(30, num(S.reis.pauze_na_min)), pauzeDuur = num(S.reis.pauze_min) / 60;
   const pauzesPerDag = minDag => Math.max(0, Math.ceil(minDag / pauzeNa - 1e-9) - 1);
   const maxRij = Math.max(60, num(S.reis.max_rijtijd_min));
@@ -531,7 +1002,866 @@ function calcCore(S, K, f, modus) {
     minSp, tekort, hulpU, hulpKost, hulpVerkoop, douaneN, douaneKost, douaneVerkoop, grensU,
     kArbeid, kOverwerk, kTijdToeslag, w, nW, km, kmVerkoop, wg, wagUren, liftU, liftKost, liftVerkoop, matKost, matVerkoop,
     ritten, dozenKost, dozenVerkoop, spKost, spVerkoop, spLijst, dnKost, dnVerkoop, dnLijst, nachten, verblijf, premie, doorbelast, doorbelastVerkoop, certificaat,
-    txKost, reserve, kost, kWerk, bufPct, buffer, tPct, t, voorrij, arbeidVast, toeslagVast, overigVast, vastExRaw, tm, manB, overVerkoop, uurArbeid, uurEx };
+    txKost, reserve, kost, kWerk, bufPct, buffer, tPct, t, voorrij, arbeidVast, toeslagVast, overigVast, onderdelen, vastExRaw, tm, manB, overVerkoop, uurArbeid, uurEx,
+    volumeInfo: volInfo, m3 };
+}
+
+/**
+ * Step 7: Duration, Days and Overnight Stays
+ * Formula per PDF (Page 7):
+ * Time on site = (working hours + extra hours + special items + services) ÷ crew + waiting time.
+ * Working day = maximum working day (12 h, group 1), or shorter if the job has a time window for the whole working day.
+ * Two ways of working:
+ * a. Return every day: days = time on site ÷ (working day − drive time − breaks), rounded up. Drive time, breaks and km count every day.
+ * b. Drive through with overnight stays: the route once. Days = larger of drive time ÷ max driving time per day (9 h, group 10)
+ *    and (time on site + drive time + breaks) ÷ working day, rounded up. Nights = days − 1, unless specified.
+ * c. Automatic (default): return every day if the job fits in one day. Otherwise the way with the lowest cost price;
+ *    overnight if returning every day is impossible.
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Full comparison between return-daily vs overnight and the chosen strategy
+ */
+function calculateDurationAndDays(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate duration and days.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const resNee = calcCore(S, job, 1, 'nee');
+  const resJa = calcCore(S, job, 1, 'ja');
+
+  const chosenModus = kiesModus(S, job);
+  const activeCore = chosenModus === 'ja' ? resJa : resNee;
+
+  return {
+    timeOnSiteHours: Math.round(activeCore.werkU * 1000) / 1000,
+    maxWorkingDayHours: activeCore.maxDag,
+    chosenMode: chosenModus,
+    isOvernight: chosenModus === 'ja',
+    days: activeCore.dagen,
+    nights: activeCore.nachten,
+    elapsedHours: Math.round(activeCore.doorloop * 1000) / 1000,
+    totalDriveKm: activeCore.km,
+    breakHours: Math.round(activeCore.pauzeU * 1000) / 1000,
+    hotelRate: num(S.reis.hotel),
+    dailyAllowanceRate: num(S.reis.dagvergoeding),
+    accommodationCost: activeCore.verblijf,
+    singleDayReturn: {
+      days: resNee.dagen,
+      feasible: !resNee.lokaalOnhaalbaar,
+      elapsedHours: Math.round(resNee.doorloop * 1000) / 1000,
+      costPrice: Math.round(resNee.kost * 100) / 100,
+      totalKm: resNee.km,
+    },
+    overnightStay: {
+      days: resJa.dagen,
+      nights: resJa.nachten,
+      elapsedHours: Math.round(resJa.doorloop * 1000) / 1000,
+      costPrice: Math.round(resJa.kost * 100) / 100,
+      totalKm: resJa.km,
+      accommodationCost: resJa.verblijf,
+    },
+  };
+}
+
+/**
+ * Step 8: Time Windows Feasibility & Crew Recommendation
+ * Formula per PDF (Page 7):
+ * Time at main loading address = (loading volume × address factor ÷ 2 ÷ productivity + disassembly + packing + half of special items) ÷ crew.
+ * Time at main unloading address = (unloading volume × address factor ÷ 2 ÷ productivity + assembly + unpacking + half of special items + services) ÷ crew.
+ * If time > window: warns and gives minimum crew = ceil(man-hours ÷ window).
+ *
+ * @param {Object} job Job payload with venster, laad, los, meubels, inpak, uitpak, specials, diensten
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Feasibility breakdown per window and minimum crew recommendation
+ */
+function calculateTimeWindows(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate time windows.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const volInfo = calculateVolume(job, S);
+  const m3 = volInfo.volume;
+  const P = Math.max(num(S.prod.m3_per_manuur), 0.01);
+  const ploeg = Math.max(1, Math.round(num(job.ploeg || 2)));
+  const fA = adresFactor(job.laad, S), fB = adresFactor(job.los, S);
+
+  let stopLaadM3 = 0, stopLosM3 = 0;
+  for (const s of (job.stops || []).filter(Boolean)) {
+    if (s.soort === 'los') stopLosM3 += Math.max(0, num(s.m3));
+    else stopLaadM3 += Math.max(0, num(s.m3));
+  }
+  const hoofdLaad = Math.max(0, m3 - stopLaadM3), hoofdLos = Math.max(0, m3 - stopLosM3);
+
+  const extraInfo = calculateExtraHours(job, S);
+  const specialsInfo = calculateSpecialItemsAndServices(job, S);
+
+  const demMin = extraInfo.disassemblyMinutes;
+  const monMin = extraInfo.assemblyMinutes;
+  const inpakMin = extraInfo.packingMinutes;
+  const uitpakMin = extraInfo.unpackingMinutes;
+  const spU = specialsInfo.totalSpecialHours;
+  const dnU = specialsInfo.totalServiceHours;
+
+  const laadManU = hoofdLaad * fA / 2 / P + demMin / 60 + inpakMin / 60 + spU / 2;
+  const losManU = hoofdLos * fB / 2 / P + monMin / 60 + uitpakMin / 60 + spU / 2 + dnU;
+
+  const V = job.venster || {};
+  const windows = [];
+
+  for (const [key, manU] of [['laden', laadManU], ['lossen', losManU]]) {
+    const win = V[key];
+    const h = vensterU(win);
+    if (h === null) continue;
+    const nodig = manU / ploeg;
+    const ok = nodig <= h + 1e-9;
+    const ploegNodig = Math.max(1, Math.ceil(manU / h - 1e-9));
+    windows.push({
+      key,
+      label: key === 'laden' ? 'Loading' : 'Unloading',
+      from: win ? win.van : '',
+      to: win ? win.tot : '',
+      windowHours: Math.round(h * 1000) / 1000,
+      manHoursNeeded: Math.round(manU * 1000) / 1000,
+      crewElapsedHours: Math.round(nodig * 1000) / 1000,
+      feasible: ok,
+      minimumCrewRecommended: ploegNodig,
+      shortfallHours: ok ? 0 : Math.round((nodig - h) * 1000) / 1000,
+    });
+  }
+
+  const hDag = vensterU(V.dag);
+  if (hDag !== null) {
+    windows.push({
+      key: 'dag',
+      label: 'Working Day Window',
+      from: V.dag ? V.dag.van : '',
+      to: V.dag ? V.dag.tot : '',
+      windowHours: Math.round(hDag * 1000) / 1000,
+      feasible: true,
+      minimumCrewRecommended: ploeg,
+    });
+  }
+
+  const allFeasible = windows.every(w => w.feasible);
+
+  return {
+    windows,
+    allFeasible,
+    crew: ploeg,
+    loadingManHours: Math.round(laadManU * 1000) / 1000,
+    unloadingManHours: Math.round(losManU * 1000) / 1000,
+  };
+}
+
+/**
+ * Step 9: Travel Hours and Mileage
+ * Formula per PDF (Page 8):
+ * Drive time (× days when returning every day), times the crew if that setting is on (group 9).
+ * Breaks count as man-hours only if pay breaks is on (group 10).
+ * Total distance = route km + detour km (× days when returning every day).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Travel hours and mileage breakdown
+ */
+function calculateTravelHoursAndMileage(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate travel hours and mileage.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const travelStops = calculateTravelWaitingAndStops(job, S);
+  const durDays = calculateDurationAndDays(job, S);
+  const ploeg = Math.max(1, Math.round(num(job.ploeg || 2)));
+  const days = durDays.days;
+  const isOvernight = durDays.isOvernight;
+
+  const oneWayDriveHours = travelStops.effectiveDrivingHours;
+  const oneWayDistanceKm = travelStops.totalRouteKm;
+
+  const totalTravelHoursVehicle = isOvernight ? oneWayDriveHours : oneWayDriveHours * days;
+  const totalDistanceKm = isOvernight ? oneWayDistanceKm : oneWayDistanceKm * days;
+
+  const perMan = !!(S.reis && S.reis.per_man);
+  const paidTravelManHours = totalTravelHoursVehicle * (perMan ? ploeg : 1);
+
+  const pauzeInfo = calculateDriverBreaks(travelStops.effectiveDrivingMinutes, days, S);
+  const paidBreakManHours = pauzeInfo.isPaid ? pauzeInfo.totalBreakHours * ploeg : 0;
+
+  return {
+    days,
+    isOvernight,
+    crew: ploeg,
+    oneWayDriveHours: Math.round(oneWayDriveHours * 1000) / 1000,
+    oneWayDistanceKm: Math.round(oneWayDistanceKm * 100) / 100,
+    totalDistanceKm: Math.round(totalDistanceKm * 100) / 100,
+    totalTravelHoursVehicle: Math.round(totalTravelHoursVehicle * 1000) / 1000,
+    perManSetting: perMan,
+    paidTravelManHours: Math.round(paidTravelManHours * 1000) / 1000,
+    totalBreakHours: pauzeInfo.totalBreakHours,
+    isPaidBreaks: pauzeInfo.isPaid,
+    paidBreakManHours: Math.round(paidBreakManHours * 1000) / 1000,
+    totalPaidTravelAndBreaks: Math.round((paidTravelManHours + paidBreakManHours) * 1000) / 1000,
+  };
+}
+
+/**
+ * Step 10: Overtime and Wage Surcharges
+ * Formula per PDF (Page 8):
+ * Overtime = per person per day the paid hours above normal working day (8 h), × crew × days.
+ * Cost = overtime × hourly wage × (1 + employer costs) × 30% (group 1).
+ * Timing wage surcharge = all man-hours × hourly wage × (1 + employer costs) × timing surcharge % (group 1).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Overtime and timing wage surcharges breakdown
+ */
+function calculateOvertimeAndWageSurcharges(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate overtime and surcharges.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const loon = num(S.arbeid.loon);
+  const wgl = num(S.arbeid.wgl) / 100;
+  const loonkost = loon * (1 + wgl);
+  const dagNorm = Math.max(1, num(S.arbeid.dag_norm || 8));
+  const overwerkPct = num(S.arbeid.overwerk_pct || 30) / 100;
+
+  const modus = kiesModus(S, job);
+  const core = calcCore(S, job, 1, modus);
+  const overU = core.overU;
+  const kOverwerk = overU * loonkost * overwerkPct;
+
+  const tKost = num((S.arbeid.kost_toeslag || {})[job.tijdstip || 'doordeweeks']) / 100;
+  const kTijdToeslag = core.man * loonkost * tKost;
+
+  return {
+    grossHourlyWage: loon,
+    employerCostsPercent: wgl * 100,
+    hourlyWageInclEmployerCosts: Math.round(loonkost * 100) / 100,
+    normalWorkingDayHours: dagNorm,
+    overtimeSurchargePercent: overwerkPct * 100,
+    days: core.dagen,
+    crew: core.ploeg,
+    totalManHours: Math.round(core.man * 1000) / 1000,
+    overtimeHours: Math.round(overU * 1000) / 1000,
+    overtimeWageCost: Math.round(kOverwerk * 100) / 100,
+    timingType: job.tijdstip || 'doordeweeks',
+    timingWageSurchargePercent: tKost * 100,
+    timingWageCost: Math.round(kTijdToeslag * 100) / 100,
+    totalSurchargesCost: Math.round((kOverwerk + kTijdToeslag) * 100) / 100,
+  };
+}
+
+/**
+ * Step 11: Truck Calculations (3 Modes)
+ * Formula per PDF (Page 8-9):
+ * Vehicles in settings: Bus 12 m³, Box 22 m³, Box 40 m³, Truck 60 m³.
+ * Cost = count × (cost_day × days + cost_hour × hours + cost_km × driven_km).
+ * 3 Selling modes:
+ * 1. Derived ('afgeleid'): cost ÷ (1 - margin).
+ * 2. Per hour/km ('uur_km'): count × (price_hour × hours + price_km × (km - free_km)).
+ * 3. Fixed deployment ('per_inzet'): count × (fixed_rate × days + max(0, km - included_km) × price_km).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Complete truck pricing and deployment breakdown
+ */
+function calculateTruckPricing(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate truck pricing.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const m = margeVan(S, job.profiel || 'particulier');
+  const w = S.wagens.find(x => x.id === job.wagen) || S.wagens[0];
+  const nW = Math.max(1, Math.round(num(job.wagens || 1)));
+
+  let wagUren = 0;
+  let dagen = 1;
+  if (job.doorloop !== undefined && job.doorloop !== null) {
+    wagUren = num(job.doorloop);
+    dagen = Math.max(1, Math.round(num(job.dagen || 1)));
+  } else {
+    const dur = calculateDurationAndDays(job, S);
+    wagUren = num(dur.elapsedHours || dur.durationHours || 0);
+    dagen = dur.days || 1;
+  }
+
+  const wagUrenB = Math.max(wagUren, num(S.comm.min_uren));
+
+  let km = 0;
+  if (job.km !== undefined && job.km !== null) {
+    km = num(job.km);
+  } else {
+    const travel = calculateTravelHoursAndMileage(job, S);
+    km = travel.totalDistanceKm;
+  }
+
+  const gratisKm = num(S.reis.gratis_km);
+  const kmVerkoop = Math.max(0, km - gratisKm);
+
+  const wg = wagenPrijs(w, nW, wagUren, wagUrenB, km, kmVerkoop, dagen, m);
+  const totalCap = nW * num(w.m3);
+  const isOverloaded = num(job.m3) > totalCap;
+
+  return {
+    truckId: w.id,
+    truckName: w.naam,
+    capacityM3: num(w.m3),
+    trucksCount: nW,
+    totalCapacityM3: totalCap,
+    isOverloaded,
+    mode: wg.modus,
+    costPerDay: num(w.kost_dag),
+    costPerHour: num(w.kost_uur),
+    costPerKm: num(w.kost_km),
+    sellingPerHour: num(w.verkoop_uur),
+    sellingPerKm: num(w.verkoop_km),
+    sellingPerDeployment: num(w.verkoop_inzet),
+    includedKmPerDeployment: num(w.km_incl),
+    durationHours: Math.round(wagUren * 1000) / 1000,
+    minCommercialHours: num(S.comm.min_uren),
+    billableCommercialHours: Math.round(wagUrenB * 1000) / 1000,
+    totalKm: km,
+    freeKm: gratisKm,
+    billableKm: kmVerkoop,
+    days: dagen,
+    cost: Math.round(wg.kost * 100) / 100,
+    fixedSellingPrice: Math.round(wg.verkoopVast * 100) / 100,
+    hourlySellingPrice: Math.round(wg.verkoopUur * 100) / 100,
+  };
+}
+
+/**
+ * Step 12: External Furniture Lift, Materials & Box Trips
+ * Formula per PDF (Page 9):
+ * Furniture lift: first hour + per started half hour beyond 1st hour, or cost ÷ (1 - margin).
+ * Moving materials: item count × unit price.
+ * Box delivery/pickup: delivery + collection trips × fixed rate per trip (or cost ÷ (1 - margin)).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} External lift, materials and box delivery/collection breakdown
+ */
+function calculateLiftMaterialsAndBoxTrips(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate lift and materials.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const m = margeVan(S, job.profiel || 'particulier');
+  const kM = kostManuur(S).waarde;
+
+  // 1. Furniture Lift
+  const liftU = job.lift_inzet ? num(job.lift_uren) : 0;
+  const liftKost = liftU * num(S.lift.kost_uur);
+  const halfHours = Math.ceil(Math.max(0, liftU - 1) * 2 - 1e-9);
+  const liftVerkoop = !job.lift_inzet
+    ? 0
+    : S.lift.verkoop_modus === 'vast'
+    ? num(S.lift.eerste_uur) + halfHours * num(S.lift.per_halfuur)
+    : liftKost / (1 - m);
+
+  // 2. Materials
+  let matKost = 0, matVerkoop = 0;
+  const items = [];
+  for (const x of (job.materiaal || [])) {
+    const it = S.materiaal.find(y => y.id === x.id);
+    if (!it) continue;
+    const n = num(x.n);
+    const c = n * num(it.kost);
+    const p = n * (it.verkoop_modus === 'vast' ? num(it.verkoop) : num(it.kost) / (1 - m));
+    matKost += c;
+    matVerkoop += p;
+    items.push({
+      id: it.id,
+      name: it.naam,
+      count: n,
+      unitCost: num(it.kost),
+      unitSelling: num(it.verkoop),
+      mode: it.verkoop_modus,
+      totalCost: Math.round(c * 100) / 100,
+      totalSelling: Math.round(p * 100) / 100,
+    });
+  }
+
+  // 3. Box Delivery & Collection
+  const ritten = (job.dozen_leveren ? 1 : 0) + (job.dozen_ophalen ? 1 : 0);
+  const dz = S.dozen || {};
+  const bus = S.wagens.find(x => x.id === dz.wagen) || S.wagens.find(x => x.id === job.wagen) || S.wagens[0];
+  const dozenKost = ritten * (
+    num(dz.mannen) * num(dz.rit_min) / 60 * kM +
+    num(bus.kost_uur) * num(dz.rit_min) / 60 +
+    num(bus.kost_km) * num(dz.rit_km)
+  );
+  const dozenVerkoop = dz.verkoop_modus === 'vast'
+    ? ritten * num(dz.vast_rit)
+    : dozenKost / (1 - m);
+
+  return {
+    lift: {
+      used: !!job.lift_inzet,
+      hours: liftU,
+      costPerHour: num(S.lift.kost_uur),
+      firstHourPrice: num(S.lift.eerste_uur),
+      extraHalfHourPrice: num(S.lift.per_halfuur),
+      mode: S.lift.verkoop_modus,
+      cost: Math.round(liftKost * 100) / 100,
+      sellingPrice: Math.round(liftVerkoop * 100) / 100,
+    },
+    materials: {
+      items,
+      totalCost: Math.round(matKost * 100) / 100,
+      totalSellingPrice: Math.round(matVerkoop * 100) / 100,
+    },
+    boxTrips: {
+      tripsCount: ritten,
+      deliver: !!job.dozen_leveren,
+      collect: !!job.dozen_ophalen,
+      vanId: dz.wagen,
+      fixedPricePerTrip: num(dz.vast_rit),
+      mode: dz.verkoop_modus,
+      cost: Math.round(dozenKost * 100) / 100,
+      sellingPrice: Math.round(dozenVerkoop * 100) / 100,
+    },
+    totalComponentsCost: Math.round((liftKost + matKost + dozenKost) * 100) / 100,
+    totalComponentsSellingPrice: Math.round((liftVerkoop + matVerkoop + dozenVerkoop) * 100) / 100,
+  };
+}
+
+/**
+ * Step 13: Pass-Through Costs & Insurance
+ * Formula per PDF (Page 10):
+ * Pass-through = third parties + stop costs + tolls/ferries + accommodation + insurance premium.
+ * Selling price = pass-through (no markup by default, group 5: marge_op_doorbelast toggleable).
+ * Insurance certificate = fixed fee (group 10).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Pass-through costs, accommodation and insurance breakdown
+ */
+function calculatePassThroughCostsAndInsurance(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate pass-through costs.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const m = margeVan(S, job.profiel || 'particulier');
+  const ploeg = Math.max(1, Math.round(num(job.ploeg || 2)));
+
+  // Extra stops costs
+  let stopKosten = 0;
+  for (const s of (job.extra_stops || [])) {
+    stopKosten += num(s.kosten);
+  }
+
+  // Accommodation
+  let nachten = 0;
+  if (job.nachten !== undefined && num(job.nachten) > 0) {
+    nachten = num(job.nachten);
+  } else {
+    const dur = calculateDurationAndDays(job, S);
+    if (dur.isOvernight) {
+      nachten = Math.max(0, dur.days - 1);
+    }
+  }
+
+  const hotelRate = num(S.reis.hotel);
+  const allowanceRate = num(S.reis.dagvergoeding);
+  const hotelCost = nachten * ploeg * hotelRate;
+  const allowanceCost = nachten > 0 ? (nachten + 1) * ploeg * allowanceRate : 0;
+  const verblijf = hotelCost + allowanceCost;
+
+  // Insurance
+  const verzWaarde = num(job.verz_waarde);
+  const premiePct = num(S.verzekering.premie_pct);
+  const premie = verzWaarde * premiePct / 100;
+  const certificaat = job.certificaat ? num(S.verzekering.certificaat_prijs) : 0;
+
+  // Pass-through costs
+  const derden = num(job.derden);
+  const tol = num(job.tol);
+  const doorbelast = derden + stopKosten + tol + verblijf + premie;
+  const doorbelastVerkoop = S.reis.marge_op_doorbelast ? doorbelast / (1 - m) : doorbelast;
+
+  return {
+    thirdPartyCost: derden,
+    tollAndFerryCost: tol,
+    stopCosts: stopKosten,
+    accommodation: {
+      nights: nachten,
+      crew: ploeg,
+      hotelRatePerPersonNight: hotelRate,
+      dailyAllowancePerPersonDay: allowanceRate,
+      hotelCost: Math.round(hotelCost * 100) / 100,
+      dailyAllowanceCost: Math.round(allowanceCost * 100) / 100,
+      totalAccommodationCost: Math.round(verblijf * 100) / 100,
+    },
+    insurance: {
+      goodsValue: verzWaarde,
+      premiumPercent: premiePct,
+      premiumCost: Math.round(premie * 100) / 100,
+      certificatePrice: certificaat,
+    },
+    markupOnPassThroughEnabled: !!S.reis.marge_op_doorbelast,
+    totalPassThroughCost: Math.round(doorbelast * 100) / 100,
+    totalPassThroughSelling: Math.round(doorbelastVerkoop * 100) / 100,
+    totalWithCertificateSelling: Math.round((doorbelastVerkoop + certificaat) * 100) / 100,
+  };
+}
+
+/**
+ * Step 14: Survey Costs Calculation
+ * Formula per PDF (Page 10):
+ * Survey costs amortized per won job = (survey minutes / 60 × labour rate + car mileage) ÷ conversion rate (50%).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Survey acquisition cost breakdown
+ */
+function calculateSurveyCosts(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate survey costs.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const tx = S.taxatie || {};
+  const kM = kostManuur(S).waarde;
+  const taxatieType = job.taxatie || 'geen';
+  const txMin = num(tx['min_' + taxatieType]);
+  const txLaborCost = (txMin / 60) * kM;
+  const txMileageKm = taxatieType === 'fysiek' ? num(tx.km_fysiek) : 0;
+  const txMileageCost = taxatieType === 'fysiek' ? txMileageKm * num(tx.km_kost) : 0;
+  const conversionRate = Math.max(0.05, num(tx.conversie_pct) / 100);
+  const isIncluded = !!tx.meerekenen;
+  const txKost = isIncluded ? (txLaborCost + txMileageCost) / conversionRate : 0;
+
+  return {
+    surveyType: taxatieType,
+    isIncluded,
+    surveyMinutes: txMin,
+    laborCostPerSurvey: Math.round(txLaborCost * 100) / 100,
+    mileageKm: txMileageKm,
+    mileageCostPerSurvey: Math.round(txMileageCost * 100) / 100,
+    conversionRatePercent: num(tx.conversie_pct),
+    surveyCostPerWonJob: Math.round(txKost * 100) / 100,
+  };
+}
+
+/**
+ * Step 15: Total Cost Price & 1% Damage Reserve
+ * Formula per PDF (Page 10):
+ * Cost price = sum of all direct cost components + 1% damage reserve (group 10).
+ * Risk buffer = percentage on uncertain working hours (labour + truck on site).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Complete direct cost sheet and damage reserve breakdown
+ */
+function calculateTotalCostPrice(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate total cost price.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const modus = kiesModus(S, job);
+  const core = calcCore(S, job, 1, modus);
+  const kostZonderReserve = core.kost - core.reserve;
+  const reservePct = num(S.verzekering.reserve_pct);
+
+  return {
+    directCosts: {
+      baseLabour: Math.round(core.kArbeid * 100) / 100,
+      overtimeLabour: Math.round(core.kOverwerk * 100) / 100,
+      timingWageSurcharges: Math.round(core.kTijdToeslag * 100) / 100,
+      autoHelpers: Math.round(core.hulpKost * 100) / 100,
+      trucks: Math.round(core.wg.kost * 100) / 100,
+      furnitureLift: Math.round(core.liftKost * 100) / 100,
+      materials: Math.round(core.matKost * 100) / 100,
+      boxTrips: Math.round(core.dozenKost * 100) / 100,
+      specialItems: Math.round(core.spKost * 100) / 100,
+      handymanServices: Math.round(core.dnKost * 100) / 100,
+      customs: Math.round(core.douaneKost * 100) / 100,
+      passThroughAndAccommodation: Math.round(core.doorbelast * 100) / 100,
+      surveyAmortization: Math.round(core.txKost * 100) / 100,
+    },
+    subtotalCostBeforeReserve: Math.round(kostZonderReserve * 100) / 100,
+    damageReservePercent: reservePct,
+    damageReserveAmount: Math.round(core.reserve * 100) / 100,
+    totalCostPrice: Math.round(core.kost * 100) / 100,
+    workRiskBufferPercent: core.bufPct,
+    workRiskBufferAmount: Math.round(core.buffer * 100) / 100,
+  };
+}
+
+/**
+ * Step 16: Timing Surcharges (Selling Markup)
+ * Formula per PDF (Page 11):
+ * Surcharge % = timing surcharge % (group 6: Saturday +25%, Sunday +75%, evening +25%) + rush % (if rush, group 6).
+ * Timing selling surcharge = surcharge % × base labour cost ÷ (1 - margin).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Timing surcharges selling breakdown
+ */
+function calculateTimingSellingSurcharges(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate timing surcharges.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const m = margeVan(S, job.profiel || 'particulier');
+  const tijdstip = job.tijdstip || 'doordeweeks';
+  const toeslagPct = num((S.toeslag || {})[tijdstip]);
+  const spoedPct = job.spoed ? num((S.toeslag || {}).spoed) : 0;
+  const totalTimingPct = toeslagPct + spoedPct;
+  const t = totalTimingPct / 100;
+
+  const modus = kiesModus(S, job);
+  const core = calcCore(S, job, 1, modus);
+  const kArbeid = core.kArbeid;
+  const toeslagVast = t * kArbeid / (1 - m);
+
+  return {
+    timingType: tijdstip,
+    timingSurchargePercent: toeslagPct,
+    isRush: !!job.spoed,
+    rushSurchargePercent: spoedPct,
+    totalTimingPercent: totalTimingPct,
+    baseLabourCost: Math.round(kArbeid * 100) / 100,
+    commercialMarginPercent: Math.round(m * 1000) / 10,
+    timingSellingSurcharge: Math.round(toeslagVast * 100) / 100,
+  };
+}
+
+/**
+ * Step 17: VAT Regimes (Dutch, OSS, Reverse Charge, 0%)
+ * Formula per PDF (Page 11-12):
+ * 1. Dutch domestic: 21% standard VAT.
+ * 2. Non-EU export/import: 0% VAT.
+ * 3. EU B2C moving (OSS): VAT rate of departure country (e.g. 21% NL, 19% DE, 20% FR).
+ * 4. EU B2B reverse charge: 0% VAT ("btw verlegd").
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} VAT regime breakdown and invoice requirements
+ */
+function calculateVatRegime(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate VAT regime.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const prof = S.profielen.find(p => p.id === (job.profiel || 'particulier')) || S.profielen[0];
+  const regime = btwRegime(job, prof);
+  const vatRate = regime === 'nl' ? num(S.comm.btw) : regime === 'buitenland' ? num(job.btw_buitenland) : 0;
+
+  let vatDescription = '';
+  let invoiceNotice = '';
+  if (regime === 'nl') {
+    vatDescription = `Standard Dutch VAT (${vatRate}%)`;
+    invoiceNotice = `Standard 21% VAT applied for domestic relocation within the Netherlands.`;
+  } else if (regime === 'nul') {
+    vatDescription = '0% VAT (Non-EU Transport)';
+    invoiceNotice = 'VAT 0%: transport from or to a country outside the EU. Keep export/import customs proof.';
+  } else if (regime === 'buitenland') {
+    vatDescription = `OSS VAT (${vatRate}% Departure Country)`;
+    invoiceNotice = `VAT of the country of departure (${vatRate}%), declared through OSS (One-Stop Shop).`;
+  } else if (regime === 'verlegd') {
+    vatDescription = 'VAT Reverse Charge (0%)';
+    invoiceNotice = 'VAT reverse charge: business customer in another EU country. Quote customer VAT ID on invoice.';
+  }
+
+  return {
+    regime,
+    vatRatePercent: vatRate,
+    isConsumerInclusive: !!prof.incl,
+    isReverseCharge: regime === 'verlegd',
+    isOss: regime === 'buitenland',
+    isNonEuZeroRate: regime === 'nul',
+    isDomesticDutch: regime === 'nl',
+    vatDescription,
+    invoiceNotice,
+  };
+}
+
+/**
+ * Step 18: Fixed Price Comprehensive Formula
+ * Formula per PDF (Page 11):
+ * Labour with buffer & margin: (labour cost + overtime + timing wage cost + buffer) ÷ (1 - margin).
+ * Timing selling surcharge: timing % × labour cost ÷ (1 - margin).
+ * Survey & damage reserve: (survey cost + damage reserve) ÷ (1 - margin).
+ * Components: trucks + lift + materials + boxes + specials + services + customs + pass-through + cert + call-out.
+ * Minimum price floor + commercial upward rounding (e.g. €5).
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Complete fixed price calculation breakdown
+ */
+function calculateFixedPrice(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate fixed price.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const modus = kiesModus(S, job);
+  const core = calcCore(S, job, 1, modus);
+  const r = afronden(S, core);
+
+  const totalVat = Math.round((r.vastEx * core.btw) * 100) / 100;
+  const vastInc = Math.round((r.vastEx + totalVat) * 100) / 100;
+  const marginAchieved = r.vastEx > 0 ? (r.vastEx - core.kost) / r.vastEx : 0;
+
+  return {
+    rawFixedPriceExVat: Math.round(core.vastExRaw * 100) / 100,
+    roundingStep: num(S.comm.afronding),
+    minimumPriceFloor: num(S.comm.min_prijs),
+    minPriceApplied: r.minToegepast,
+    fixedPriceExVat: Math.round(r.vastEx * 100) / 100,
+    vatRatePercent: Math.round(core.btw * 1000) / 10,
+    vatAmount: totalVat,
+    fixedPriceInclVat: vastInc,
+    customerDisplayPrice: r.vastShow,
+    isCustomerDisplayInclusive: core.incl,
+    totalCostPrice: Math.round(core.kost * 100) / 100,
+    grossProfit: Math.round((r.vastEx - core.kost) * 100) / 100,
+    marginAchievedPercent: Math.round(marginAchieved * 1000) / 10,
+    breakdown: {
+      labourWithBuffer: Math.round(core.arbeidVast * 100) / 100,
+      timingSurcharge: Math.round(core.toeslagVast * 100) / 100,
+      surveyAndReserve: Math.round(core.overigVast * 100) / 100,
+      components: Math.round(core.onderdelen * 100) / 100,
+    },
+  };
+}
+
+/**
+ * Step 19: Hourly Rate Indication Formula
+ * Formula per PDF (Page 11-12):
+ * Minimum hours floor (3 hours, group 21: comm.min_uren).
+ * Mover hourly rate (group 22).
+ * Hourly estimate = hours × crew × rate + timing surcharge + overtime + trucks + components.
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Hourly estimate calculation breakdown
+ */
+function calculateHourlyPrice(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate hourly price.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const modus = kiesModus(S, job);
+  const core = calcCore(S, job, 1, modus);
+  const r = afronden(S, core);
+
+  const uurEx = Math.round(core.uurEx * 100) / 100;
+  const vatAmount = Math.round((uurEx * core.btw) * 100) / 100;
+  const uurInc = Math.round((uurEx + vatAmount) * 100) / 100;
+  const customerDisplayHourly = r.show(core.uurEx);
+
+  return {
+    moverHourlyRate: Math.round(core.tm * 100) / 100,
+    minHoursFloor: num(S.comm.min_uren),
+    billableLabourManHours: Math.round(core.manB * 100) / 100,
+    labourSellingHourly: Math.round(core.uurArbeid * 100) / 100,
+    truckSellingHourly: Math.round(core.wg.verkoopUur * 100) / 100,
+    hourlyPriceExVat: uurEx,
+    vatRatePercent: Math.round(core.btw * 1000) / 10,
+    vatAmount,
+    hourlyPriceInclVat: uurInc,
+    customerDisplayHourly: Math.round(customerDisplayHourly * 100) / 100,
+    isCustomerDisplayInclusive: core.incl,
+    formattedIndication: `EUR ${Math.round(customerDisplayHourly)} (min. ${num(S.comm.min_uren)}h)`,
+  };
+}
+
+/**
+ * Step 20: Checks, Warnings & Multi-Truck/Crew Advice Engine
+ * Formula per PDF (Page 12-14):
+ * Evaluates full simulation grid of trucks × crew sizes (min to max).
+ * Filters feasible combinations first, then fewest days, then lowest fixed price.
+ * Gathers complete business, legal, and operational warnings.
+ *
+ * @param {Object} job Job payload
+ * @param {Object} [settings] Configurable pricing settings
+ * @returns {Object} Comprehensive advice recommendation and warnings
+ */
+function calculateEngineAdviceAndWarnings(job, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  if (!job || typeof job !== 'object') {
+    throw new PricingValidationError('Job input object is required to calculate advice and warnings.', {
+      code: 'INVALID_JOB_PAYLOAD',
+      field: 'job',
+    });
+  }
+
+  const calculationResult = calc(S, job);
+  const adviceResult = advies(S, job);
+
+  return {
+    warnings: calculationResult.warnings,
+    warningsCount: calculationResult.warnings.length,
+    advice: {
+      isFeasible: adviceResult ? adviceResult.ok : true,
+      shortfallHours: adviceResult ? adviceResult.tekort : 0,
+      advisedCrew: adviceResult ? adviceResult.ploeg : calculationResult.ploeg,
+      advisedTruckId: adviceResult ? adviceResult.wagen : calculationResult.w.id,
+      advisedTruckName: adviceResult ? adviceResult.naam : calculationResult.w.naam,
+      advisedTruckCount: adviceResult ? adviceResult.n : calculationResult.nW,
+      advisedDays: adviceResult ? adviceResult.dagen : calculationResult.dagen,
+      advisedFixedPrice: adviceResult ? adviceResult.prijs : calculationResult.vastShow,
+    },
+    jobFeasibleWithCurrentCrew: calculationResult.vensters.every(v => v.ok) && calculationResult.tekort === 0,
+    currentCrew: calculationResult.ploeg,
+    currentTruckId: calculationResult.w.id,
+    currentDays: calculationResult.dagen,
+  };
 }
 
 // overnachten 'auto': return every day if the job fits in one day or that is cheaper, otherwise drive through with overnight stays
@@ -721,6 +2051,211 @@ function calculateAdvice(job, settingsOverrides = null) {
   return advies(S, job);
 }
 
+/**
+ * Returns structured metadata, labels, units, and min/max bounds for all 22 setting groups.
+ */
+function getSettingsDefinitions() {
+  return [
+    { key: 'arbeid', group: 1, label: 'Labour & Overtime', description: 'Base wage, employer costs, normal workday, overtime & timing wage surcharges', fields: [
+      { key: 'loon', label: 'Gross Hourly Wage', type: 'number', unit: 'EUR/h', min: 10, max: 100 },
+      { key: 'wgl', label: 'Employer Costs', type: 'number', unit: '%', min: 0, max: 100 },
+      { key: 'dag_norm', label: 'Normal Working Day', type: 'number', unit: 'h', min: 4, max: 14 },
+      { key: 'overwerk_pct', label: 'Overtime Surcharge', type: 'number', unit: '%', min: 0, max: 200 },
+      { key: 'kost_modus', label: 'Hourly Cost Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'kost_vast', label: 'Fixed Cost Rate', type: 'number', unit: 'EUR/h', min: 10, max: 150 },
+      { key: 'overwerk_doorberekenen', label: 'Charge Overtime in Hourly Estimate', type: 'boolean' },
+    ]},
+    { key: 'ploeg', group: 2, label: 'Crew & Auto-Helpers', description: 'Crew size bounds and special item crew shortfall handling', fields: [
+      { key: 'min', label: 'Minimum Crew Size', type: 'number', unit: 'persons', min: 1, max: 10 },
+      { key: 'max', label: 'Maximum Crew Size', type: 'number', unit: 'persons', min: 1, max: 20 },
+      { key: 'special_tekort', label: 'Special Item Crew Shortfall Mode', type: 'select', options: ['hulp', 'waarschuw'] },
+      { key: 'hulp_uren', label: 'Auto-Helper Hours per Job', type: 'number', unit: 'h', min: 0.5, max: 16 },
+      { key: 'hulp_verkoop_modus', label: 'Helper Selling Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'hulp_vast', label: 'Helper Fixed Selling Rate', type: 'number', unit: 'EUR/h', min: 10, max: 150 },
+    ]},
+    { key: 'tarief', group: 3, label: 'Mover Hourly Rate', description: 'Hourly selling rate mode for hourly estimates', fields: [
+      { key: 'verhuizer_modus', label: 'Mover Rate Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'verhuizer_vast', label: 'Fixed Mover Rate', type: 'number', unit: 'EUR/h', min: 15, max: 200 },
+    ]},
+    { key: 'prod', group: 4, label: 'Productivity', description: 'Volume moved per man-hour baseline', fields: [
+      { key: 'm3_per_manuur', label: 'Productivity Rate', type: 'number', unit: 'm³/man-h', min: 0.2, max: 10 },
+    ]},
+    { key: 'adres', group: 5, label: 'Address Factors', description: 'Difficulty multipliers for stairs, lifts, walking distance and parking', fields: [
+      { key: 'trap_pct', label: 'Stairs per Floor', type: 'number', unit: '%', min: 0, max: 100 },
+      { key: 'lift_pct', label: 'Indoor Lift', type: 'number', unit: '%', min: 0, max: 100 },
+      { key: 'verhuislift_pct', label: 'External Furniture Lift', type: 'number', unit: '%', min: -50, max: 100 },
+      { key: 'loop_drempel', label: 'Free Walking Distance Threshold', type: 'number', unit: 'm', min: 0, max: 200 },
+      { key: 'loop_pct', label: 'Long Walking Distance Surcharge', type: 'number', unit: '%', min: 0, max: 100 },
+      { key: 'parkeer_pct', label: 'Difficult Parking Surcharge', type: 'number', unit: '%', min: 0, max: 100 },
+      { key: 'smal_pct', label: 'Narrow Stairs/Hallway Surcharge', type: 'number', unit: '%', min: 0, max: 100 },
+    ]},
+    { key: 'extra', group: 6, label: 'Packing & Boxes', description: 'Box volume and packing/unpacking minutes per box', fields: [
+      { key: 'doos_m3', label: 'Standard Box Volume', type: 'number', unit: 'm³', min: 0.01, max: 1 },
+      { key: 'inpak_min', label: 'Packing Time per Box', type: 'number', unit: 'min', min: 0, max: 60 },
+      { key: 'uitpak_min', label: 'Unpacking Time per Box', type: 'number', unit: 'min', min: 0, max: 60 },
+    ]},
+    { key: 'meubels', group: 7, label: 'Furniture Assembly Catalog', description: 'Disassembly & assembly durations per furniture type', isArray: true },
+    { key: 'reis', group: 8, label: 'Travel, Breaks & Overnight', description: 'Driving rules, EU 561/2006 breaks, hotel, daily allowance, rush hour & pass-through markup', fields: [
+      { key: 'per_man', label: 'Pay Travel Time per Crew Member', type: 'boolean' },
+      { key: 'gratis_km', label: 'Free Kilometers per Job', type: 'number', unit: 'km', min: 0, max: 500 },
+      { key: 'voorrij', label: 'Fixed Call-Out Fee', type: 'number', unit: 'EUR', min: 0, max: 500 },
+      { key: 'hotel', label: 'Hotel per Person per Night', type: 'number', unit: 'EUR', min: 0, max: 500 },
+      { key: 'dagvergoeding', label: 'Daily Allowance per Person per Day', type: 'number', unit: 'EUR', min: 0, max: 200 },
+      { key: 'spits_factor', label: 'Rush Hour Multiplier', type: 'number', unit: 'x', min: 1, max: 3 },
+      { key: 'stop_min', label: 'Fixed Minutes per Extra Stop', type: 'number', unit: 'min', min: 0, max: 180 },
+      { key: 'max_rijtijd_min', label: 'Max One-Way Drive Time (Day Trip)', type: 'number', unit: 'min', min: 30, max: 600 },
+      { key: 'pauze_blok_u', label: 'EU Drive Block Before Break', type: 'number', unit: 'h', min: 1, max: 9 },
+      { key: 'pauze_min', label: 'Mandatory Break Duration', type: 'number', unit: 'min', min: 0, max: 120 },
+      { key: 'max_rij_dag_u', label: 'Max Driving Time per Day', type: 'number', unit: 'h', min: 1, max: 15 },
+      { key: 'pauze_betaald', label: 'Breaks Paid Time', type: 'boolean' },
+      { key: 'marge_op_doorbelast', label: 'Apply Margin on Pass-Through Costs', type: 'boolean' },
+    ]},
+    { key: 'internationaal', group: 9, label: 'International & Customs', description: 'Non-EU border waiting and customs clearance fees', fields: [
+      { key: 'grens_wacht_min', label: 'Border Waiting Time', type: 'number', unit: 'min', min: 0, max: 480 },
+      { key: 'douane_kost', label: 'Customs Agent Fee (Cost)', type: 'number', unit: 'EUR', min: 0, max: 2000 },
+      { key: 'douane_verkoop_modus', label: 'Customs Selling Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'douane_vast', label: 'Customs Fixed Selling Price', type: 'number', unit: 'EUR', min: 0, max: 2000 },
+    ]},
+    { key: 'wagens', group: 10, label: 'Trucks & Fleet', description: 'Vehicle capacities, costs, and selling modes (Derived, Hourly/KM, Fixed Deployment)', isArray: true },
+    { key: 'lift', group: 11, label: 'External Furniture Lift', description: 'Cost per hour and fixed 1st hour / extra half-hour pricing', fields: [
+      { key: 'kost_uur', label: 'Lift Cost per Hour', type: 'number', unit: 'EUR/h', min: 0, max: 300 },
+      { key: 'verkoop_modus', label: 'Lift Selling Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'eerste_uur', label: 'First Hour Fixed Price', type: 'number', unit: 'EUR', min: 0, max: 500 },
+      { key: 'per_halfuur', label: 'Extra Half-Hour Price', type: 'number', unit: 'EUR', min: 0, max: 300 },
+    ]},
+    { key: 'materiaal', group: 12, label: 'Moving Materials Catalog', description: 'Boxes and packing supplies catalog', isArray: true },
+    { key: 'dozen', group: 13, label: 'Box Delivery & Collection Trips', description: 'Delivery/pickup trip costs and fixed trip pricing', fields: [
+      { key: 'rit_min', label: 'Trip Duration', type: 'number', unit: 'min', min: 0, max: 300 },
+      { key: 'rit_km', label: 'Trip Distance', type: 'number', unit: 'km', min: 0, max: 300 },
+      { key: 'mannen', label: 'Crew per Trip', type: 'number', unit: 'persons', min: 1, max: 4 },
+      { key: 'wagen', label: 'Vehicle ID', type: 'string' },
+      { key: 'verkoop_modus', label: 'Selling Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'vast_rit', label: 'Fixed Price per Trip', type: 'number', unit: 'EUR', min: 0, max: 300 },
+    ]},
+    { key: 'specials', group: 14, label: 'Special Items Catalog', description: 'Heavy or delicate items (pianos, safes, etc.) with minimum crew requirements', isArray: true },
+    { key: 'diensten', group: 15, label: 'Handyman Services Catalog', description: 'Additional services (furniture assembly, disconnect appliances, waste disposal)', isArray: true },
+    { key: 'verzekering', group: 16, label: 'Insurance & Damage Reserve', description: 'Damage reserve %, goods in transit insurance premium %, certificate fee', fields: [
+      { key: 'reserve_pct', label: 'Damage Reserve', type: 'number', unit: '%', min: 0, max: 15 },
+      { key: 'premie_pct', label: 'Insurance Premium', type: 'number', unit: '%', min: 0, max: 10 },
+      { key: 'certificaat_prijs', label: 'Certificate Fee', type: 'number', unit: 'EUR', min: 0, max: 200 },
+    ]},
+    { key: 'taxatie', group: 17, label: 'Survey & Acquisition Costs', description: 'Survey duration, car mileage and conversion win-rate amortization', fields: [
+      { key: 'meerekenen', label: 'Include Survey Costs in Quotes', type: 'boolean' },
+      { key: 'min_fysiek', label: 'Physical Survey Duration', type: 'number', unit: 'min', min: 0, max: 240 },
+      { key: 'min_video', label: 'Video Survey Duration', type: 'number', unit: 'min', min: 0, max: 120 },
+      { key: 'min_foto', label: 'Photo/Self Survey Duration', type: 'number', unit: 'min', min: 0, max: 120 },
+      { key: 'km_fysiek', label: 'Physical Survey Round-Trip KM', type: 'number', unit: 'km', min: 0, max: 200 },
+      { key: 'km_kost', label: 'Car Mileage Cost Rate', type: 'number', unit: 'EUR/km', min: 0, max: 2 },
+      { key: 'conversie_pct', label: 'Quote Win Rate (Conversion)', type: 'number', unit: '%', min: 5, max: 100 },
+    ]},
+    { key: 'toeslag', group: 18, label: 'Timing & Rush Surcharges', description: 'Selling price markup percentages for weekends, evenings, holidays, and rush', fields: [
+      { key: 'doordeweeks', label: 'Weekday Surcharge', type: 'number', unit: '%', min: 0, max: 100 },
+      { key: 'zaterdag', label: 'Saturday Surcharge', type: 'number', unit: '%', min: 0, max: 200 },
+      { key: 'zondag', label: 'Sunday Surcharge', type: 'number', unit: '%', min: 0, max: 200 },
+      { key: 'feestdag', label: 'Public Holiday Surcharge', type: 'number', unit: '%', min: 0, max: 200 },
+      { key: 'avond', label: 'Evening Surcharge', type: 'number', unit: '%', min: 0, max: 200 },
+      { key: 'spoed', label: 'Rush / Urgent Surcharge', type: 'number', unit: '%', min: 0, max: 200 },
+    ]},
+    { key: 'opslag', group: 19, label: 'Storage Rates', description: 'Monthly storage rates per m³ and handling fees', fields: [
+      { key: 'per_m3_maand', label: 'Monthly Rate per m³', type: 'number', unit: 'EUR/m³', min: 0, max: 100 },
+      { key: 'min_maanden', label: 'Minimum Storage Months', type: 'number', unit: 'months', min: 1, max: 24 },
+      { key: 'handling_m3', label: 'Handling Fee per m³ (In/Out)', type: 'number', unit: 'EUR/m³', min: 0, max: 100 },
+    ]},
+    { key: 'comm', group: 20, label: 'Commercial, VAT & Rounding', description: 'Target margin, low margin threshold, VAT %, rounding step, risk buffers & price floors', fields: [
+      { key: 'marge', label: 'Default Target Margin', type: 'number', unit: '%', min: 0, max: 80 },
+      { key: 'marge_drempel', label: 'Low Margin Warning Threshold', type: 'number', unit: '%', min: 0, max: 50 },
+      { key: 'btw', label: 'Dutch Standard VAT', type: 'number', unit: '%', min: 0, max: 30 },
+      { key: 'afronding', label: 'Upward Rounding Step', type: 'number', unit: 'EUR', min: 1, max: 100 },
+      { key: 'min_uren', label: 'Minimum Billable Hours', type: 'number', unit: 'h', min: 1, max: 12 },
+      { key: 'min_prijs', label: 'Minimum Fixed Price Floor', type: 'number', unit: 'EUR', min: 0, max: 2000 },
+      { key: 'buffer_fysiek', label: 'Work Risk Buffer (Physical)', type: 'number', unit: '%', min: 0, max: 50 },
+      { key: 'buffer_video', label: 'Work Risk Buffer (Video)', type: 'number', unit: '%', min: 0, max: 50 },
+      { key: 'buffer_foto', label: 'Work Risk Buffer (Self/Photo)', type: 'number', unit: '%', min: 0, max: 50 },
+      { key: 'buffer_geen', label: 'Work Risk Buffer (No Survey)', type: 'number', unit: '%', min: 0, max: 50 },
+    ]},
+    { key: 'profielen', group: 21, label: 'Customer Profiles', description: 'Private vs Business VAT display and profile-specific margins', isArray: true },
+    { key: 'meerwerk', group: 22, label: 'Extra Work & Waiting Rates', description: 'Rates for extra m³ and 15-min waiting blocks', fields: [
+      { key: 'extra_m3_modus', label: 'Extra m³ Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'extra_m3_vast', label: 'Extra m³ Fixed Rate', type: 'number', unit: 'EUR/m³', min: 0, max: 200 },
+      { key: 'wacht_modus', label: 'Waiting Time Mode', type: 'select', options: ['afgeleid', 'vast'] },
+      { key: 'wacht_vast', label: 'Waiting Rate per 15 min', type: 'number', unit: 'EUR/15m', min: 0, max: 200 },
+    ]},
+  ];
+}
+
+/**
+ * Computes a flat list of key-level differences between two settings objects.
+ */
+function diffSettings(settingsA, settingsB) {
+  const diffs = [];
+  function walk(a, b, prefix) {
+    if (a === b) return;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+      if (a !== b) {
+        diffs.push({ path: prefix, oldValue: a, newValue: b });
+      }
+      return;
+    }
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (JSON.stringify(a) !== JSON.stringify(b)) {
+        diffs.push({ path: prefix, oldValue: a, newValue: b });
+      }
+      return;
+    }
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of keys) {
+      walk(a[k], b[k], prefix ? `${prefix}.${k}` : k);
+    }
+  }
+  walk(settingsA || {}, settingsB || {}, '');
+  return diffs;
+}
+
+/**
+ * Task 24: Evaluates authoritative calculationBasis snapshot and margin approval requirement.
+ * Triggers marginApproval.required = true if salesman override brings margin below marge_drempel (10%).
+ */
+function evaluateQuoteBasisAndMargin(job, overrideExVatPrice, settings = DEFAULTS) {
+  const S = resolveSettings(settings);
+  const res = calc(S, job);
+  const threshold = num(S.comm && S.comm.marge_drempel !== undefined ? S.comm.marge_drempel : 10);
+
+  const effectiveExVat = overrideExVatPrice !== undefined && overrideExVatPrice !== null && !isNaN(Number(overrideExVatPrice))
+    ? Number(overrideExVatPrice)
+    : res.vastEx;
+
+  const achievedMargin = effectiveExVat > 0 ? ((effectiveExVat - res.kost) / effectiveExVat) * 100 : 0;
+  const requiresApproval = achievedMargin < threshold;
+
+  return {
+    calculationBasis: {
+      engineVersion: 3,
+      calculatedAt: new Date(),
+      job,
+      costPriceExclVat: Math.round(res.kost * 100) / 100,
+      fixedPriceExclVat: Math.round(res.vastEx * 100) / 100,
+      fixedPriceShown: Math.round(res.vastShow * 100) / 100,
+      hourlyIndicationShown: Math.round(res.uurShow * 100) / 100,
+      vatTreatment: res.regime,
+      vatRate: res.btw,
+      days: res.dagen,
+      nights: res.nachten,
+      overnight: res.overnacht,
+      crew: res.ploeg,
+      truck: res.w ? res.w.id : null,
+      trucks: res.nW,
+      warnings: res.warnings,
+    },
+    marginApproval: {
+      required: requiresApproval,
+      status: requiresApproval ? 'PENDING' : 'NOT_REQUIRED',
+      achievedMarginPercent: Math.round(achievedMargin * 100) / 100,
+      thresholdPercent: threshold,
+      requestedAt: requiresApproval ? new Date() : undefined,
+    },
+  };
+}
+
 if (typeof module !== 'undefined') {
   module.exports = {
     DEFAULTS,
@@ -746,5 +2281,30 @@ if (typeof module !== 'undefined') {
     validateJobInput,
     PricingValidationError,
     isValidClockTime,
+    calculateVolume,
+    adresFactor,
+    calculateLoadingUnloadingHours,
+    calculateExtraHours,
+    calculateSpecialItemsAndServices,
+    minPloegSpecials,
+    calculateTravelWaitingAndStops,
+    calculateDriverBreaks,
+    calculateDurationAndDays,
+    calculateTimeWindows,
+    calculateTravelHoursAndMileage,
+    calculateOvertimeAndWageSurcharges,
+    calculateTruckPricing,
+    calculateLiftMaterialsAndBoxTrips,
+    calculatePassThroughCostsAndInsurance,
+    calculateSurveyCosts,
+    calculateTotalCostPrice,
+    calculateTimingSellingSurcharges,
+    calculateVatRegime,
+    calculateFixedPrice,
+    calculateHourlyPrice,
+    calculateEngineAdviceAndWarnings,
+    getSettingsDefinitions,
+    diffSettings,
+    evaluateQuoteBasisAndMargin,
   };
 }

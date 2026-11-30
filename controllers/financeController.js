@@ -100,6 +100,22 @@ exports.finance = async (req, res) => {
       sanitizedBody.index = await getNextQuoteIndex(isStaging);
     }
 
+    // Task 24: Authoritative pricing v3 calculationBasis snapshot & <10% margin approval check
+    if (req.body.pricingJob && typeof req.body.pricingJob === 'object') {
+      const pricingEngine = require('../services/pricingEngineV3Service');
+      const activeSettings = await pricingEngine.resolveSettingsAsync(req.body.settingsOverrides);
+      const overrideExVat = sanitizedBody.discountedPrice > 0
+        ? sanitizedBody.discountedPrice
+        : sanitizedBody.subTotal;
+      const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(
+        req.body.pricingJob,
+        overrideExVat,
+        activeSettings
+      );
+      sanitizedBody.calculationBasis = evalResult.calculationBasis;
+      sanitizedBody.marginApproval = evalResult.marginApproval;
+    }
+
     let finance = new Finance(sanitizedBody);
     let financeData;
     try {
