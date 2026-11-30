@@ -129,7 +129,7 @@ const jodScheduleSchema = new mongoose.Schema({
     colliNotes: { type: String, default: '' },
   },
   calculationBasis: {
-    type: Schema.Types.Mixed,
+    type: mongoose.Schema.Types.Mixed,
     default: null,
   },
 }, { timestamps: true });
