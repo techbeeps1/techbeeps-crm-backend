@@ -1,10 +1,10 @@
 const NewsItems = require("../../models/Communication/newsItems");
 const { ObjectId } = require("mongodb");
 
-// Role authorization guard helper: Only Admin and Manager may author/modify announcements
+// Role authorization guard helper: Only Admin may author/modify announcements
 function isAuthorizedPublisher(user) {
   const role = user?.role || '';
-  return role === 'Admin' || role === 'Manager';
+  return role === 'Admin';
 }
 
 exports.createNewsItems = async (req, res) => {
@@ -14,7 +14,7 @@ exports.createNewsItems = async (req, res) => {
         success: false,
         status: false,
         error: "FORBIDDEN",
-        msg: "Only Admin or Manager can publish news announcements",
+        msg: "Only Admin can publish news announcements",
       });
     }
 
@@ -76,7 +76,7 @@ exports.editNewsItem = async (req, res) => {
         success: false,
         status: false,
         error: "FORBIDDEN",
-        msg: "Only Admin or Manager can edit news announcements",
+        msg: "Only Admin can edit news announcements",
       });
     }
 
@@ -173,7 +173,7 @@ exports.deleteNewsItem = async (req, res) => {
         success: false,
         status: false,
         error: "FORBIDDEN",
-        msg: "Only Admin or Manager can delete news announcements",
+        msg: "Only Admin can delete news announcements",
       });
     }
 
