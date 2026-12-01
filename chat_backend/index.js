@@ -59,7 +59,7 @@ const allowedOrigins = [
   'http://localhost:5173',
   'https://universal-movers-front.vercel.app',
   'https://universal-movers-front-3wr2.vercel.app',
-  
+
 ];
 
 app.use((req, res, next) => {
@@ -241,147 +241,144 @@ async function startServer() {
       console.log("Server running on port 4040 🚀");
     });
 
- //   const wss = new ws.WebSocketServer({ server });
+    //   const wss = new ws.WebSocketServer({ server });
 
- //   wss.on('connection', (connection, req) => {
-      // tumhara websocket code same rahega
- //   });  const wss = new ws.WebSocketServer({ server });
+    //   wss.on('connection', (connection, req) => {
+    // tumhara websocket code same rahega
+    //   });
+    const wss = new ws.WebSocketServer({ server });
 
-  function notifyAboutOnlinePeople() {
-    const onlineList = [...wss.clients]
-      .filter(c => c.readyState === ws.OPEN && c.userId)
-      .map(c => ({ userId: c.userId, username: c.username || 'User' }));
+    function notifyAboutOnlinePeople() {
+      const onlineList = [...wss.clients]
+        .filter(c => c.readyState === ws.OPEN && c.userId)
+        .map(c => ({ userId: c.userId, username: c.username || 'User' }));
 
-    [...wss.clients].forEach(client => {
-      if (client.readyState === ws.OPEN) {
-        client.send(JSON.stringify({
-          online: onlineList,
-        }));
-      }
-    });
-  }
-
-  function heartbeat() {
-    this.isAlive = true;
-  }
-
-  const heartbeatInterval = setInterval(() => {
-    wss.clients.forEach((client) => {
-      if (client.isAlive === false) {
-        client.terminate();
-        notifyAboutOnlinePeople();
-        return;
-      }
-      client.isAlive = false;
-      client.ping();
-    });
-  }, 30000);
-
-  wss.on('close', () => {
-    clearInterval(heartbeatInterval);
-  });
-
-  wss.on('connection', (connection, req) => {
-    connection.isAlive = true;
-    connection.on('pong', heartbeat);
-
-    connection.on('close', () => {
-      notifyAboutOnlinePeople();
-    });
-
-    const authenticateWsConnection = (token) => {
-      if (!token) return;
-      jwt.verify(token, jwtSecret, {}, async (err, userData) => {
-        if (err) {
-          console.error('WS JWT verification error:', err.message);
-          return;
-        }
-        const userId = userData.userId || userData.id || userData.user?.id || userData.user?.userId;
-        let username = userData.username || userData.name || userData.user?.username || userData.user?.name;
-
-        if (!username && userId) {
-          try {
-            const foundDoc = await User.findById(userId);
-            if (foundDoc) username = foundDoc.username;
-          } catch (e) {
-            console.error('Error finding user in WS auth:', e.message);
-          }
-        }
-
-        connection.userId = userId ? userId.toString() : undefined;
-        connection.username = username || 'User';
-
-        // Notify all clients now that this user has successfully connected & authenticated
-        notifyAboutOnlinePeople();
-      });
-    };
-
-    // Backward-compatibility fallback: Check URL query parameter if present
-    const query = url.parse(req.url, true).query;
-    if (query && query.token) {
-      authenticateWsConnection(query.token);
-    }
-
-    connection.on('message', async (message) => {
-      try {
-        const messageData = JSON.parse(message.toString());
-
-        // Safe message-based WebSocket authentication (no token exposed in URL)
-        if (messageData.type === 'auth' && messageData.token) {
-          authenticateWsConnection(messageData.token);
-          return;
-        }
-
-        if (messageData.type === 'getOnline') {
-          const onlineList = [...wss.clients]
-            .filter(c => c.readyState === ws.OPEN && c.userId)
-            .map(c => ({ userId: c.userId, username: c.username || 'User' }));
-          connection.send(JSON.stringify({
+      [...wss.clients].forEach(client => {
+        if (client.readyState === ws.OPEN) {
+          client.send(JSON.stringify({
             online: onlineList,
           }));
+        }
+      });
+    }
+
+    function heartbeat() {
+      this.isAlive = true;
+    }
+
+    const heartbeatInterval = setInterval(() => {
+      wss.clients.forEach((client) => {
+        if (client.isAlive === false) {
+          client.terminate();
+          notifyAboutOnlinePeople();
           return;
         }
+        client.isAlive = false;
+        client.ping();
+      });
+    }, 30000);
 
-        const { recipient, text, file, sender } = messageData;
-        let filename = null;
-        if (file) {
-          console.log('size', file.data?.length);
-          const parts = file.name.split('.');
-          const ext = parts[parts.length - 1];
-          filename = Date.now() + '.' + ext;
-          const path = __dirname + '/uploads/' + filename;
-          const bufferData = Buffer.from(file.data.split(',')[1], 'base64');
-          fs.writeFile(path, bufferData, () => {
-            console.log('file saved:' + path);
-          });
-        }
-
-        if (recipient && (text || file)) {
-          const messageDoc = await Message.create({
-            sender: sender,
-            recipient,
-            text,
-            file: file ? filename : null,
-          });
-
-          [...wss.clients]
-            .filter(c => c.userId === recipient && c.readyState === ws.OPEN)
-            .forEach(c => c.send(JSON.stringify({
-              text,
-              sender,
-              recipient,
-              file: file ? filename : null,
-              _id: messageDoc._id,
-            })));
-        }
-      } catch (err) {
-        console.error('Error handling WS message:', err);
-      }
+    wss.on('close', () => {
+      clearInterval(heartbeatInterval);
     });
 
-    // Also notify immediately in case existing clients are already online
-    notifyAboutOnlinePeople();
-  });
+    wss.on('connection', (connection, req) => {
+      connection.isAlive = true;
+      connection.on('pong', heartbeat);
+
+      connection.on('close', () => {
+        notifyAboutOnlinePeople();
+      });
+
+      const authenticateWsConnection = (token) => {
+        if (!token) return;
+        jwt.verify(token, jwtSecret, {}, async (err, userData) => {
+          if (err) {
+            console.error('WS JWT verification error:', err.message);
+            return;
+          }
+          const userId = userData.userId || userData.id || userData.user?.id || userData.user?.userId;
+          let username = userData.username || userData.name || userData.user?.username || userData.user?.name;
+
+          if (!username && userId) {
+            try {
+              const foundDoc = await User.findById(userId);
+              if (foundDoc) username = foundDoc.username;
+            } catch (e) {
+              console.error('Error finding user in WS auth:', e.message);
+            }
+          }
+
+          connection.userId = userId ? userId.toString() : undefined;
+          connection.username = username || 'User';
+
+          // Notify all clients now that this user has successfully connected & authenticated
+          notifyAboutOnlinePeople();
+        });
+      };
+
+      // URL ?token= authentication removed (X-02): WebSocket auth must use the initial { type: 'auth', token } message payload.
+
+      connection.on('message', async (message) => {
+        try {
+          const messageData = JSON.parse(message.toString());
+
+          // Safe message-based WebSocket authentication (no token exposed in URL)
+          if (messageData.type === 'auth' && messageData.token) {
+            authenticateWsConnection(messageData.token);
+            return;
+          }
+
+          if (messageData.type === 'getOnline') {
+            const onlineList = [...wss.clients]
+              .filter(c => c.readyState === ws.OPEN && c.userId)
+              .map(c => ({ userId: c.userId, username: c.username || 'User' }));
+            connection.send(JSON.stringify({
+              online: onlineList,
+            }));
+            return;
+          }
+
+          const { recipient, text, file, sender } = messageData;
+          let filename = null;
+          if (file) {
+            console.log('size', file.data?.length);
+            const parts = file.name.split('.');
+            const ext = parts[parts.length - 1];
+            filename = Date.now() + '.' + ext;
+            const path = __dirname + '/uploads/' + filename;
+            const bufferData = Buffer.from(file.data.split(',')[1], 'base64');
+            fs.writeFile(path, bufferData, () => {
+              console.log('file saved:' + path);
+            });
+          }
+
+          if (recipient && (text || file)) {
+            const messageDoc = await Message.create({
+              sender: sender,
+              recipient,
+              text,
+              file: file ? filename : null,
+            });
+
+            [...wss.clients]
+              .filter(c => c.userId === recipient && c.readyState === ws.OPEN)
+              .forEach(c => c.send(JSON.stringify({
+                text,
+                sender,
+                recipient,
+                file: file ? filename : null,
+                _id: messageDoc._id,
+              })));
+          }
+        } catch (err) {
+          console.error('Error handling WS message:', err);
+        }
+      });
+
+      // Also notify immediately in case existing clients are already online
+      notifyAboutOnlinePeople();
+    });
 
 
   } catch (err) {

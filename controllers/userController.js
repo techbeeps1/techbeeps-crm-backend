@@ -8,6 +8,30 @@ const jwt = require("jsonwebtoken");
 const Otp = require("../models/otpModel");
 const Vehicle = require('../models/Resources/vehicle');
 const Appointment = require('../models/appointmentModel');
+const { validatePasswordPolicy } = require('../utils/passwordPolicy');
+const QRCode = require('qrcode');
+const {
+  generateTotpSecret,
+  verifyTotpCode,
+  buildOtpAuthUrl,
+  encryptSecret,
+  decryptSecret,
+} = require('../utils/totpUtil');
+
+function getSessionCookieOptions(req) {
+  const isHttps = Boolean(
+    req?.secure ||
+    req?.headers?.['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production'
+  );
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    path: '/',
+    maxAge: 24 * 60 * 60 * 1000,
+  };
+}
 
 const ALL_CRM_MODULES = [
   'Dashboard',
@@ -53,6 +77,10 @@ const registerUser = async (req, res) => {
     documentNumber,
   } = req.body;
   try {
+    const pwCheck = validatePasswordPolicy(password, { email, username });
+    if (!pwCheck.valid) {
+      return res.status(400).json({ msg: pwCheck.message });
+    }
     let user = await User.findOne({ email });
     if (user) {
       return res.status(400).json({ msg: "User already exists" });
@@ -134,6 +162,23 @@ const loginUser = async (req, res) => {
     if (!isMatch) {
       return res.status(400).json({ msg: "Invalid Credentials" });
     }
+
+    if (user.twoFactorEnabled) {
+      const jwtSecret = process.env.JWT_SECRET;
+      if (!jwtSecret) {
+        return res.status(500).json({ msg: "Server authentication configuration error." });
+      }
+      const tempToken = jwt.sign(
+        { twoFactorPendingUserId: user._id, scope: '2fa_pending' },
+        jwtSecret,
+        { expiresIn: '5m' }
+      );
+      return res.status(200).json({
+        requires2FA: true,
+        tempToken,
+        msg: 'Enter the 6-digit code from your Authenticator app.',
+      });
+    }
     const userAccess = (user.role === 'Admin' && (!user.access || user.access.length === 0))
       ? ALL_CRM_MODULES
       : (user.access || ['Dashboard']);
@@ -174,6 +219,8 @@ const loginUser = async (req, res) => {
         userObj.userId = user._id;
         userObj.role = user.role;
         userObj.access = userAccess;
+
+        res.cookie('crm_token', token, getSessionCookieOptions(req));
 
         return res.json({
           token,
@@ -613,6 +660,11 @@ const ResetPassword = async (req, res) => {
       return res.status(400).json({ msg: "Invalid or expired OTP" });
     }
 
+    const pwCheck = validatePasswordPolicy(safeNewPassword, { email: safeEmail });
+    if (!pwCheck.valid) {
+      return res.status(400).json({ msg: pwCheck.message });
+    }
+
     const salt = await bcrypt.genSalt(10);
     const hashedNewPassword = await bcrypt.hash(safeNewPassword, salt);
     user.password = hashedNewPassword;
@@ -658,6 +710,10 @@ const UpdateDetails = async (req, res) => {
       if (!updatePayload.password || typeof updatePayload.password !== 'string' || updatePayload.password.trim() === '') {
         delete updatePayload.password;
       } else {
+        const pwCheck = validatePasswordPolicy(updatePayload.password, { email: updatePayload.email });
+        if (!pwCheck.valid) {
+          return res.status(400).json({ msg: pwCheck.message });
+        }
         const bcryptSalt = bcrypt.genSaltSync(10);
         updatePayload.password = await bcrypt.hash(updatePayload.password, bcryptSalt);
       }
@@ -764,9 +820,215 @@ const MakeAdmin = async (req, res) => {
   }
 };
 
+const logoutUser = (req, res) => {
+  const opts = getSessionCookieOptions(req);
+  delete opts.maxAge;
+  res.clearCookie('crm_token', opts);
+  return res.status(200).json({ success: true, msg: 'Logged out successfully.' });
+};
+
+const getSession = async (req, res) => {
+  try {
+    const targetId = req.user?.id || req.user?.userId || req.user?._id;
+    const user = await User.findById(targetId).select('-password');
+    if (!user) {
+      return res.status(404).json({ authenticated: false, msg: 'User not found' });
+    }
+    const userObj = user.toObject ? user.toObject() : { ...user };
+    delete userObj.password;
+    userObj.id = user._id;
+    userObj._id = user._id;
+    userObj.userId = user._id;
+
+    let wsToken = null;
+    if (process.env.JWT_SECRET) {
+      wsToken = jwt.sign(
+        { user: { id: user._id, role: user.role, username: user.username } },
+        process.env.JWT_SECRET,
+        { expiresIn: '15m' }
+      );
+    }
+
+    return res.status(200).json({
+      authenticated: true,
+      user: userObj,
+      wsToken,
+    });
+  } catch (err) {
+    console.error('[getSession error]', err);
+    return res.status(500).json({ authenticated: false, msg: 'Server error' });
+  }
+};
+
+const setupTwoFactor = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?.userId || req.user?._id;
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ msg: 'User not found' });
+    }
+
+    const secret = generateTotpSecret();
+    const otpauthUrl = buildOtpAuthUrl({ secret, email: user.email });
+    const qrDataUrl = await QRCode.toDataURL(otpauthUrl);
+
+    user.twoFactorPendingSecret = encryptSecret(secret);
+    await user.save();
+
+    return res.status(200).json({
+      qrDataUrl,
+      manualKey: secret,
+    });
+  } catch (err) {
+    console.error('[setupTwoFactor error]', err);
+    return res.status(500).json({ msg: 'Failed to initialize 2FA setup.' });
+  }
+};
+
+const verifySetupTwoFactor = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?.userId || req.user?._id;
+    const { code } = req.body || {};
+    const user = await User.findById(userId).select('+twoFactorPendingSecret');
+    if (!user || !user.twoFactorPendingSecret) {
+      return res.status(400).json({ msg: 'No pending 2FA setup found. Please generate a new QR code.' });
+    }
+
+    const secret = decryptSecret(user.twoFactorPendingSecret);
+    if (!verifyTotpCode(secret, code)) {
+      return res.status(400).json({ msg: 'Invalid 6-digit code. Please check your Authenticator app and try again.' });
+    }
+
+    user.twoFactorSecret = user.twoFactorPendingSecret;
+    user.twoFactorPendingSecret = undefined;
+    user.twoFactorEnabled = true;
+    await user.save();
+
+    return res.status(200).json({ success: true, twoFactorEnabled: true, msg: '2FA enabled successfully.' });
+  } catch (err) {
+    console.error('[verifySetupTwoFactor error]', err);
+    return res.status(500).json({ msg: 'Failed to verify 2FA setup.' });
+  }
+};
+
+const disableTwoFactor = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?.userId || req.user?._id;
+    const { code } = req.body || {};
+    const user = await User.findById(userId).select('+twoFactorSecret');
+    if (!user) {
+      return res.status(404).json({ msg: 'User not found' });
+    }
+
+    if (user.twoFactorEnabled && user.twoFactorSecret) {
+      const secret = decryptSecret(user.twoFactorSecret);
+      if (!verifyTotpCode(secret, code)) {
+        return res.status(400).json({ msg: 'Invalid 6-digit Authenticator code.' });
+      }
+    }
+
+    user.twoFactorEnabled = false;
+    user.twoFactorSecret = undefined;
+    user.twoFactorPendingSecret = undefined;
+    await user.save();
+
+    return res.status(200).json({ success: true, twoFactorEnabled: false, msg: '2FA disabled successfully.' });
+  } catch (err) {
+    console.error('[disableTwoFactor error]', err);
+    return res.status(500).json({ msg: 'Failed to disable 2FA.' });
+  }
+};
+
+const verifyLoginTwoFactor = async (req, res) => {
+  try {
+    const { tempToken, code } = req.body || {};
+    const jwtSecret = process.env.JWT_SECRET;
+    if (!jwtSecret) {
+      return res.status(500).json({ msg: 'Server authentication configuration error.' });
+    }
+    if (!tempToken || !code) {
+      return res.status(400).json({ msg: 'Verification token and 6-digit code are required.' });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(tempToken, jwtSecret);
+    } catch {
+      return res.status(401).json({ msg: '2FA session expired. Please sign in again.' });
+    }
+
+    if (decoded?.scope !== '2fa_pending' || !decoded?.twoFactorPendingUserId) {
+      return res.status(401).json({ msg: 'Invalid 2FA session token.' });
+    }
+
+    const user = await User.findById(decoded.twoFactorPendingUserId).select('+twoFactorSecret');
+    if (!user || !user.twoFactorEnabled || !user.twoFactorSecret) {
+      return res.status(401).json({ msg: '2FA is not enabled for this account.' });
+    }
+    if (user.isActive === false || user.isRestricted === true) {
+      return res.status(403).json({ msg: 'This account has been deactivated or restricted.' });
+    }
+
+    const secret = decryptSecret(user.twoFactorSecret);
+    if (!verifyTotpCode(secret, code)) {
+      return res.status(400).json({ msg: 'Invalid 6-digit Authenticator code.' });
+    }
+
+    const userAccess = (user.role === 'Admin' && (!user.access || user.access.length === 0))
+      ? ALL_CRM_MODULES
+      : (user.access || ['Dashboard']);
+
+    const payload = {
+      user: {
+        id: user._id,
+        userId: user._id,
+        role: user.role,
+        access: userAccess,
+        username: user.username,
+      },
+      userId: user._id,
+      id: user._id,
+      role: user.role,
+      access: userAccess,
+      username: user.username,
+    };
+
+    const tokenExpiresIn = process.env.JWT_EXPIRES_IN || '24h';
+    const token = jwt.sign(payload, jwtSecret, { expiresIn: tokenExpiresIn });
+
+    const userObj = user.toObject ? user.toObject() : { ...(user._doc || user) };
+    delete userObj.password;
+    delete userObj.twoFactorSecret;
+    delete userObj.twoFactorPendingSecret;
+    userObj.id = user._id;
+    userObj._id = user._id;
+    userObj.userId = user._id;
+    userObj.role = user.role;
+    userObj.access = userAccess;
+
+    res.cookie('crm_token', token, getSessionCookieOptions(req));
+
+    return res.status(200).json({
+      token,
+      role: user.role,
+      access: userAccess,
+      user: userObj,
+    });
+  } catch (err) {
+    console.error('[verifyLoginTwoFactor error]', err);
+    return res.status(500).json({ msg: 'Server error' });
+  }
+};
+
 module.exports = {
   registerUser,
   loginUser,
+  logoutUser,
+  getSession,
+  setupTwoFactor,
+  verifySetupTwoFactor,
+  disableTwoFactor,
+  verifyLoginTwoFactor,
   ProfileUser,
   Allusers,
   DeleteUser,

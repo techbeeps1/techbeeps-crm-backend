@@ -10,7 +10,16 @@ const { validatePhoneNumber } = require("../../utils/phoneValidator");
 const { calculateCommercialTotals } = require("../../utils/moneyCalculator");
 const { executeAcceptance } = require("../../utils/quoteAcceptanceEngine");
 
+class HttpBusinessError extends Error {
+  constructor(status, body) {
+    super(body?.error || body?.message || 'Valuation error');
+    this.status = status;
+    this.body = body;
+  }
+}
+
 exports.valuationMaster = async (req, res) => {
+  const session = await mongoose.startSession();
   try {
     const {
       customer,
@@ -26,9 +35,10 @@ exports.valuationMaster = async (req, res) => {
       jobId,
       signWithCustomer,
       sendImmediately,
-      services
+      services,
+      idempotencyKey: bodyIdempotencyKey,
     } = req.body;
-    let job;
+    const idempotencyKey = bodyIdempotencyKey || req.headers?.['x-idempotency-key'] || null;
 
     if (customer) {
       if (customer.mobile && !validatePhoneNumber(customer.mobile)) {
@@ -39,9 +49,7 @@ exports.valuationMaster = async (req, res) => {
       }
     }
 
-    // 1️⃣ **Check if Job Exists or Create New**
-
-    const sanitizeCustomerPayload = (cust) => {
+    const sanitizeCustomerPayload = (cust, existingCustomer = null) => {
       if (!cust || typeof cust !== 'object') return {};
       const payload = { ...cust };
       delete payload._id;
@@ -50,8 +58,17 @@ exports.valuationMaster = async (req, res) => {
       delete payload.updatedAt;
       delete payload.customerIndex;
       delete payload.customerId;
+      // A2.1: Never erase existing saved customer addresses with an empty/partial array
       if (Array.isArray(payload.address)) {
-        payload.address = payload.address.filter(id => id && mongoose.Types.ObjectId.isValid(id));
+        const incomingIds = payload.address.filter(id => id && mongoose.Types.ObjectId.isValid(id)).map(String);
+        if (incomingIds.length === 0) {
+          delete payload.address;
+        } else if (existingCustomer && Array.isArray(existingCustomer.address)) {
+          const merged = new Set([...existingCustomer.address.map(String), ...incomingIds]);
+          payload.address = Array.from(merged);
+        } else {
+          payload.address = incomingIds;
+        }
       } else {
         delete payload.address;
       }
@@ -60,48 +77,6 @@ exports.valuationMaster = async (req, res) => {
       }
       return payload;
     };
-
-    let customerExists;
-    const targetCustomerId = customer?._id || customer?.customerId;
-    if (targetCustomerId && mongoose.Types.ObjectId.isValid(targetCustomerId)) {
-      customerExists = await Customer.findById(targetCustomerId);
-
-      if (customerExists) {
-        customerExists = await Customer.findByIdAndUpdate(
-          customerExists._id,
-          { $set: sanitizeCustomerPayload(customer) },
-          { new: true },
-        );
-      } else if (customer?.email) {
-        customerExists = await Customer.findOne({
-          email: customer.email,
-        });
-
-        if (!customerExists) {
-          customerExists = await Customer.create(sanitizeCustomerPayload(customer));
-        } else {
-          customerExists = await Customer.findByIdAndUpdate(
-            customerExists._id,
-            { $set: sanitizeCustomerPayload(customer) },
-            { new: true },
-          );
-        }
-      }
-    } else if (customer?.email) {
-      customerExists = await Customer.findOne({
-        email: customer.email,
-      });
-
-      if (customerExists) {
-        customerExists = await Customer.findByIdAndUpdate(
-          customerExists._id,
-          { $set: sanitizeCustomerPayload(customer) },
-          { new: true },
-        );
-      } else {
-        customerExists = await Customer.create(sanitizeCustomerPayload(customer));
-      }
-    }
 
     const isSendImmediately = sendImmediately === true || sendImmediately === "true";
     const isSignWithCustomer = signWithCustomer === true || signWithCustomer === "true";
@@ -118,39 +93,102 @@ exports.valuationMaster = async (req, res) => {
     // Direct assignment to 'Accepted' is forbidden; quotes start in 'Sent' or 'Draft' and are accepted through executeAcceptance
     const quoteStatus = isSendImmediately ? "Sent" : "Draft";
 
-    if (!customerExists) {
-      if (customer && (customer.firstName || customer.name || customer.email || customer.mobile || customer.phone)) {
-        customerExists = await Customer.create(sanitizeCustomerPayload(customer));
-      }
-    }
+    let customerExists = null;
+    let job = null;
+    let finance = null;
 
-    if (!customerExists && !jobId) {
-      return res.status(400).json({ error: "A valid customer is required to create a job." });
-    }
+    await session.withTransaction(async () => {
+      const targetCustomerId = customer?._id || customer?.customerId;
+      if (targetCustomerId && mongoose.Types.ObjectId.isValid(targetCustomerId)) {
+        customerExists = await Customer.findById(targetCustomerId).session(session);
 
-    if (jobId && mongoose.Types.ObjectId.isValid(jobId)) {
-      job = await JobSchedule.findById(jobId);
-      if (!job) {
-        if (!customerExists) {
-          return res.status(400).json({ error: "Customer is required to create a job schedule." });
+        if (customerExists) {
+          customerExists = await Customer.findByIdAndUpdate(
+            customerExists._id,
+            { $set: sanitizeCustomerPayload(customer, customerExists) },
+            { new: true, session },
+          );
+        } else if (customer?.email) {
+          customerExists = await Customer.findOne({ email: customer.email }).session(session);
+
+          if (!customerExists) {
+            const created = await Customer.create([sanitizeCustomerPayload(customer)], { session });
+            customerExists = created[0];
+          } else {
+            customerExists = await Customer.findByIdAndUpdate(
+              customerExists._id,
+              { $set: sanitizeCustomerPayload(customer, customerExists) },
+              { new: true, session },
+            );
+          }
         }
-        job = await JobSchedule.create({ customer: customerExists._id, status: jobStatus });
+      } else if (customer?.email) {
+        customerExists = await Customer.findOne({ email: customer.email }).session(session);
+
+        if (customerExists) {
+          customerExists = await Customer.findByIdAndUpdate(
+            customerExists._id,
+            { $set: sanitizeCustomerPayload(customer, customerExists) },
+            { new: true, session },
+          );
+        } else {
+          const created = await Customer.create([sanitizeCustomerPayload(customer)], { session });
+          customerExists = created[0];
+        }
       }
-    } else {
+
       if (!customerExists) {
-        return res.status(400).json({ error: "Customer is required to create a job schedule." });
+        if (customer && (customer.firstName || customer.name || customer.email || customer.mobile || customer.phone)) {
+          const created = await Customer.create([sanitizeCustomerPayload(customer)], { session });
+          customerExists = created[0];
+        }
       }
-      job = await JobSchedule.create({ customer: customerExists._id, status: jobStatus });
-    }
 
-    // 2️⃣ **Check if Customer Exists or Create New**
+      if (!customerExists && !jobId) {
+        throw new HttpBusinessError(400, { error: "A valid customer is required to create a job." });
+      }
 
-    // 3️⃣ **Check if Package Exists** (optional — skip gracefully if not provided or empty)
-    let packageExists = null;
-    if (package && mongoose.Types.ObjectId.isValid(package)) {
-      packageExists = await Package.findById(package);
-    }
-    const resolvedPackageId = packageExists ? packageExists._id : null;
+      if (jobId && mongoose.Types.ObjectId.isValid(jobId)) {
+        job = await JobSchedule.findById(jobId).session(session);
+        if (!job) {
+          if (!customerExists) {
+            throw new HttpBusinessError(400, { error: "Customer is required to create a job schedule." });
+          }
+          const createdJobs = await JobSchedule.create(
+            [{ customer: customerExists._id, status: jobStatus, ...(idempotencyKey ? { idempotencyKey } : {}) }],
+            { session }
+          );
+          job = createdJobs[0];
+        }
+      } else if (idempotencyKey) {
+        job = await JobSchedule.findOne({ idempotencyKey }).session(session);
+        if (!job) {
+          if (!customerExists) {
+            throw new HttpBusinessError(400, { error: "Customer is required to create a job schedule." });
+          }
+          const createdJobs = await JobSchedule.create(
+            [{ customer: customerExists._id, status: jobStatus, idempotencyKey }],
+            { session }
+          );
+          job = createdJobs[0];
+        }
+      } else {
+        if (!customerExists) {
+          throw new HttpBusinessError(400, { error: "Customer is required to create a job schedule." });
+        }
+        const createdJobs = await JobSchedule.create(
+          [{ customer: customerExists._id, status: jobStatus }],
+          { session }
+        );
+        job = createdJobs[0];
+      }
+
+      // 3️⃣ **Check if Package Exists** (optional — skip gracefully if not provided or empty)
+      let packageExists = null;
+      if (package && mongoose.Types.ObjectId.isValid(package)) {
+        packageExists = await Package.findById(package).session(session);
+      }
+      const resolvedPackageId = packageExists ? packageExists._id : null;
 
     // EXEC-14 & UM3-132: Server-side selected services reconciliation
     let activeServiceTypeNames = new Set();
@@ -235,7 +273,6 @@ exports.valuationMaster = async (req, res) => {
           offerPayload.marginApproval = evalResult.marginApproval;
           if (job) {
             job.calculationBasis = evalResult.calculationBasis;
-            await job.save();
           }
         } catch (v3Err) {
           console.warn("[ValuationMaster] Engine v3 basis evaluation skipped:", v3Err.message);
@@ -245,9 +282,9 @@ exports.valuationMaster = async (req, res) => {
       const validOfferId = offer?._id && mongoose.Types.ObjectId.isValid(offer._id) ? offer._id : null;
 
       if (validOfferId) {
-        const existingQuote = await Finance.findById(validOfferId);
+        const existingQuote = await Finance.findById(validOfferId).session(session);
         if (existingQuote && ['Accepted', 'Superseded'].includes(existingQuote.Status)) {
-          return res.status(409).json({ error: `Cannot modify quote in ${existingQuote.Status} status.` });
+          throw new HttpBusinessError(409, { error: `Cannot modify quote in ${existingQuote.Status} status.` });
         }
         finance = await Finance.findByIdAndUpdate(
           validOfferId,
@@ -257,14 +294,14 @@ exports.valuationMaster = async (req, res) => {
             package: resolvedPackageId,
             Status: quoteStatus,
           },
-          { new: true },
+          { new: true, session },
         );
       } else {
         // Idempotent retry: check if a Finance quote already exists for this job
-        finance = await Finance.findOne({ job: job._id });
+        finance = await Finance.findOne({ job: job._id }).session(session);
         if (finance) {
           if (['Accepted', 'Superseded'].includes(finance.Status)) {
-            return res.status(409).json({ error: `Cannot modify quote in ${finance.Status} status.` });
+            throw new HttpBusinessError(409, { error: `Cannot modify quote in ${finance.Status} status.` });
           }
           finance = await Finance.findByIdAndUpdate(
             finance._id,
@@ -274,38 +311,20 @@ exports.valuationMaster = async (req, res) => {
               package: resolvedPackageId,
               Status: quoteStatus,
             },
-            { new: true },
+            { new: true, session },
           );
         } else {
-          finance = await Finance.create({
-            ...offerPayload,
-            customer: customerExists._id,
-            package: resolvedPackageId,
-            job: job._id,
-            Status: quoteStatus,
-          });
-        }
-      }
-
-      // If signWithCustomer is requested, route acceptance via authoritative executeAcceptance engine
-      if (isSignWithCustomer && finance && finance._id) {
-        try {
-          const acceptanceResult = await executeAcceptance({
-            quoteIdOrToken: finance._id,
-            acceptancePayload: {
-              method: 'ON_SITE_SIGNATURE',
-              signature: req.body.signature || req.body.offer?.signature || 'ON_SITE_SIGNATURE',
-              version: finance.version || 1,
-            },
-            staffUser: req.user || { role: 'Staff' },
-            clientIp: req.ip || '',
-            userAgent: req.get ? req.get('user-agent') : '',
-          });
-          if (acceptanceResult && acceptanceResult.quote) {
-            finance = acceptanceResult.quote;
-          }
-        } catch (acceptErr) {
-          console.error('[valuationMaster] Error executing on-site acceptance:', acceptErr.message);
+          const createdFinance = await Finance.create(
+            [{
+              ...offerPayload,
+              customer: customerExists._id,
+              package: resolvedPackageId,
+              job: job._id,
+              Status: quoteStatus,
+            }],
+            { session }
+          );
+          finance = createdFinance[0];
         }
       }
     }
@@ -319,14 +338,15 @@ exports.valuationMaster = async (req, res) => {
     }
 
     if (validNotesId) {
-      freeText = await Notes.findByIdAndUpdate(validNotesId, sanitizedNotes, { new: true });
+      freeText = await Notes.findByIdAndUpdate(validNotesId, sanitizedNotes, { new: true, session });
     } else {
       // Idempotent retry: check if notes already exist for this job
-      freeText = await Notes.findOne({ jobId: job._id });
+      freeText = await Notes.findOne({ jobId: job._id }).session(session);
       if (freeText) {
-        freeText = await Notes.findByIdAndUpdate(freeText._id, sanitizedNotes, { new: true });
+        freeText = await Notes.findByIdAndUpdate(freeText._id, sanitizedNotes, { new: true, session });
       } else {
-        freeText = await Notes.create({ ...sanitizedNotes, jobId: job._id });
+        const createdNotes = await Notes.create([{ ...sanitizedNotes, jobId: job._id }], { session });
+        freeText = createdNotes[0];
       }
     }
 
@@ -463,26 +483,37 @@ exports.valuationMaster = async (req, res) => {
     }
 
     // 9️⃣ **Save Valuation Rooms**
-    try {
+    await ValuationRooms.deleteMany({ jobId: job._id }, { session });
 
-      await ValuationRooms.deleteMany({
-            jobId: job._id,
-         });
-
-      if (valuationRoomsData.length) {
-        await ValuationRooms.insertMany(valuationRoomsData, { ordered: false });
-      }
-    } catch (error) {
-      console.error("Error inserting valuation rooms:", error);
-      return res
-        .status(500)
-        .json({
-          message: "Error inserting valuation rooms",
-          error: error.message,
-        });
+    if (valuationRoomsData.length) {
+      await ValuationRooms.insertMany(valuationRoomsData, { ordered: false, session });
     }
 
-    await job.save();
+    await job.save({ session });
+    }); // End of atomic MongoDB transaction (Customer + Job + Finance + Notes + Rooms)
+
+    // Execute on-site acceptance after main transaction commits if requested
+    if (isSignWithCustomer && finance && finance._id) {
+      try {
+        const acceptanceResult = await executeAcceptance({
+          quoteIdOrToken: finance._id,
+          acceptancePayload: {
+            method: 'ON_SITE_SIGNATURE',
+            signature: req.body.signature || req.body.offer?.signature || 'ON_SITE_SIGNATURE',
+            version: finance.version || 1,
+          },
+          staffUser: req.user || { role: 'Staff' },
+          clientIp: req.ip || '',
+          userAgent: req.get ? req.get('user-agent') : '',
+        });
+        if (acceptanceResult && acceptanceResult.quote) {
+          finance = acceptanceResult.quote;
+        }
+      } catch (acceptErr) {
+        console.error('[valuationMaster] Error executing on-site acceptance:', acceptErr.message);
+      }
+    }
+
     return res.status(200).json({
       finance,
       job,
@@ -490,6 +521,9 @@ exports.valuationMaster = async (req, res) => {
       message: "Job schedule successfully updated",
     });
   } catch (error) {
+    if (error instanceof HttpBusinessError) {
+      return res.status(error.status).json(error.body);
+    }
     console.error("Error in valuationMaster:", error);
 
     // duplicate email error
@@ -503,6 +537,8 @@ exports.valuationMaster = async (req, res) => {
       message: "Something went wrong",
       error: error.message,
     });
+  } finally {
+    await session.endSession();
   }
 };
 

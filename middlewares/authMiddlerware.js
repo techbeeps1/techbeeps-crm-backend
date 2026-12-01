@@ -3,8 +3,42 @@ require('dotenv').config();
 
 const User = require('../models/user');
 
+function parseCookies(cookieHeader) {
+  const cookies = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch {
+        cookies[key] = val;
+      }
+    }
+  }
+  return cookies;
+}
+
+function extractAuthToken(req) {
+  const authHeader = typeof req.header === 'function' ? req.header('Authorization') : req.headers?.authorization;
+  if (authHeader && typeof authHeader === 'string') {
+    const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (bearer && bearer !== 'null' && bearer !== 'undefined') {
+      return bearer;
+    }
+  }
+  const cookies = req.cookies || parseCookies(req.headers?.cookie);
+  if (cookies.crm_token && cookies.crm_token !== 'null' && cookies.crm_token !== 'undefined') {
+    return cookies.crm_token;
+  }
+  return null;
+}
+
 const authMiddleware = async (req, res, next) => {
-  const token = req.header('Authorization')?.replace('Bearer ', '');  // Retrieve token from Authorization header
+  const token = extractAuthToken(req);
   if (!token) {
     return res.status(401).json({ msg: 'No token, authorization denied' });
   }
@@ -58,7 +92,7 @@ const authMiddleware = async (req, res, next) => {
 };
 
 const optionalAuthMiddleware = async (req, res, next) => {
-  const token = req.header('Authorization')?.replace('Bearer ', '');
+  const token = extractAuthToken(req);
   if (!token) {
     return next();
   }

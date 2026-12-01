@@ -132,6 +132,11 @@ const jodScheduleSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed,
     default: null,
   },
+  idempotencyKey: {
+    type: String,
+    index: true,
+    sparse: true,
+  },
 }, { timestamps: true });
 
 jodScheduleSchema.pre('save', async function () {

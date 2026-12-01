@@ -1,5 +1,5 @@
 const express = require('express');
-const { registerUser, loginUser, ProfileUser, Allusers, Allemployees, DeleteUser, ResetPassword, UpdateDetails, MakeAdmin } = require('../controllers/userController');
+const { registerUser, loginUser, logoutUser, getSession, setupTwoFactor, verifySetupTwoFactor, disableTwoFactor, verifyLoginTwoFactor, ProfileUser, Allusers, Allemployees, DeleteUser, ResetPassword, UpdateDetails, MakeAdmin } = require('../controllers/userController');
 const authMiddleware = require('../middlewares/authMiddlerware');
 const { optionalAuthMiddleware } = require('../middlewares/authMiddlerware');
 const roleMiddleware = require('../middlewares/roleMiddleware');
@@ -9,6 +9,12 @@ const router = express.Router();
 
 router.post('/register', authLimiter, optionalAuthMiddleware, registerUser);
 router.post('/login', authLimiter, loginUser);
+router.post('/2fa/verify-login', authLimiter, verifyLoginTwoFactor);
+router.post('/2fa/setup', authMiddleware, setupTwoFactor);
+router.post('/2fa/verify-setup', authMiddleware, verifySetupTwoFactor);
+router.post('/2fa/disable', authMiddleware, disableTwoFactor);
+router.post('/logout', logoutUser);
+router.get('/session', authMiddleware, getSession);
 router.get('/profile', authMiddleware, ProfileUser);
 router.get('/all', authMiddleware, Allusers);
 router.get('/employees/:date', authMiddleware, Allemployees);

@@ -35,6 +35,9 @@ const userSchema = new mongoose.Schema({
   documentNumber: { type: String },
   isActive: { type: Boolean, default: true },
   isRestricted: { type: Boolean, default: false },
+  twoFactorEnabled: { type: Boolean, default: false },
+  twoFactorSecret: { type: String, select: false },
+  twoFactorPendingSecret: { type: String, select: false },
 
 }, { timestamps: true });
 
