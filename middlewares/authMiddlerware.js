@@ -145,5 +145,9 @@ const optionalAuthMiddleware = async (req, res, next) => {
 };
 
 authMiddleware.optionalAuthMiddleware = optionalAuthMiddleware;
+authMiddleware.extractAuthToken = extractAuthToken;
+authMiddleware.parseCookies = parseCookies;
 module.exports = authMiddleware;
 module.exports.optionalAuthMiddleware = optionalAuthMiddleware;
+module.exports.extractAuthToken = extractAuthToken;
+module.exports.parseCookies = parseCookies;

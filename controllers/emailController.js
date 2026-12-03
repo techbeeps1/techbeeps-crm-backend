@@ -178,6 +178,19 @@ exports.sendEmail = async (req, res) => {
             ? subject.replace(/[\r\n]+/g, ' ').trim()
             : subject;
 
+        let resolvedAppointment = extraData?.appointment || null;
+        if (jobDetail && !(resolvedAppointment?.date || extraData?.date)) {
+            try {
+                const Appointment = require('../models/appointmentModel');
+                const latestAppt = await Appointment.findOne({ jobId: jobDetail._id }).sort({ date: -1, createdAt: -1 });
+                if (latestAppt) {
+                    resolvedAppointment = latestAppt;
+                }
+            } catch (apptErr) {
+                console.warn('Could not lookup appointment for email:', apptErr.message);
+            }
+        }
+
         const dispatchResult = await dispatchOutboxEmail({
             eventType,
             recipient,
@@ -187,7 +200,7 @@ exports.sendEmail = async (req, res) => {
                 company,
                 customer: jobDetail ? jobDetail.customer : extraData,
                 job: jobDetail,
-                appointment: extraData?.appointment || extraData,
+                appointment: resolvedAppointment || extraData?.appointment || extraData,
                 extraData,
                 data: extraData,
             },

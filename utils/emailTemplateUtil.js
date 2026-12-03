@@ -1,6 +1,6 @@
 const DEFAULT_R2_LOGO = 'https://pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f.r2.dev/logos/universal_movers_logo.png';
 const TECHBEEPS_LOGO_REGEX = /https:\/\/assets\.unlayer\.com\/projects\/0\/1732090350147-logo\.png(\?[^"'\s>]*)?/gi;
-const { formatAmsterdamDate } = require('./timezoneUtil');
+const { formatAmsterdamDate, formatAmsterdamTime } = require('./timezoneUtil');
 
 /**
  * Formats a Date or date string to Dutch statutory format DD-MM-YYYY in Europe/Amsterdam timezone.
@@ -10,18 +10,14 @@ function formatDutchDate(val) {
 }
 
 /**
- * Formats a Date or time string to HH:mm format.
+ * Formats a Date or time string to HH:mm format in Europe/Amsterdam timezone.
  */
 function formatTime(val) {
   if (!val) return '';
-  if (typeof val === 'string' && /^\d{1,2}:\d{2}/.test(val)) {
-    return val;
+  if (typeof val === 'string' && /^\d{1,2}:\d{2}/.test(val.trim())) {
+    return val.trim().slice(0, 5);
   }
-  const d = new Date(val);
-  if (isNaN(d.getTime())) return String(val);
-  const hours = String(d.getHours()).padStart(2, '0');
-  const minutes = String(d.getMinutes()).padStart(2, '0');
-  return `${hours}:${minutes}`;
+  return formatAmsterdamTime(val);
 }
 
 /**
@@ -56,19 +52,34 @@ function formatAddressString(addr) {
 /**
  * Normalizes company details object so both prefixed and standard keys resolve cleanly.
  */
+function resolveCompanyLogoUrl(rawLogo) {
+  const logo = (rawLogo || '').trim();
+  if (!logo) return DEFAULT_R2_LOGO;
+  if (/^(https?:\/\/|data:image\/)/i.test(logo)) return logo;
+  const backendOrigin = (process.env.BACKEND_PUBLIC_URL || process.env.API_BASE_URL || '').replace(/\/+$/, '');
+  if (logo.startsWith('/') && backendOrigin) {
+    return `${backendOrigin}${logo}`;
+  }
+  return logo;
+}
+
 function normalizeCompany(company) {
   const c = company ? (company.toObject ? company.toObject() : { ...company }) : {};
   const name = c.companyName || c.name || 'Universal Movers B.V.';
-  const email = c.companyEmail || c.email || 'info@universalmovers.nl';
-  const phone = c.companyPhone || c.phone || '+31 20 123 4567';
-  const address = c.companyAddress || c.address || 'Starterspand, H.J.E. Wenckebachweg 53-M';
-  const state = c.companyState || c.state || 'Amsterdam';
-  const country = c.companyCountry || c.country || 'Netherlands';
-  const website = c.companyWebsite || c.website || 'https://universalmovers.nl';
-  const taxNumber = c.companyTaxNumber || c.taxNumber || 'NL861234567B01';
+  const email = c.companyEmail || c.email || process.env.SMTP_USER || '';
+  const phone = c.companyPhone || c.phone || '';
+  const address = c.companyAddress || c.address || '';
+  const postalCode = c.companyPostalCode || c.postcode || c.postalCode || '';
+  const state = c.companyState || c.state || '';
+  const country = c.companyCountry || c.country || '';
+  const website = c.companyWebsite || c.website || '';
+  const taxNumber = c.companyTaxNumber || c.taxNumber || c.btwNumber || '';
   const vatNumber = c.companyVatNumber || c.vatNumber || taxNumber;
-  const regNumber = c.companyRegNumber || c.regNumber || '81234567';
-  const logoUrl = c.logoUrl && c.logoUrl.startsWith('http') ? c.logoUrl : DEFAULT_R2_LOGO;
+  const regNumber = c.companyRegNumber || c.regNumber || c.kvkNumber || '';
+  const iban = c.iban || '';
+  const bic = c.bic || '';
+  const bankName = c.bankName || '';
+  const logoUrl = resolveCompanyLogoUrl(c.logoUrl);
 
   return {
     ...c,
@@ -80,6 +91,8 @@ function normalizeCompany(company) {
     phone,
     companyAddress: address,
     address,
+    companyPostalCode: postalCode,
+    postcode: postalCode,
     companyState: state,
     state,
     companyCountry: country,
@@ -92,6 +105,9 @@ function normalizeCompany(company) {
     vatNumber,
     companyRegNumber: regNumber,
     regNumber,
+    iban,
+    bic,
+    bankName,
     logoUrl,
   };
 }
@@ -196,18 +212,26 @@ function renderEmailTemplate(htmlContent, context = {}) {
     job: {
       ...jb,
       jobNumber: jb.jobNumber || jb.index || jb._id || '',
-      jobDate: formatDutchDate(jb.jobDate || jb.date),
+      jobDate: formatDutchDate(
+        (appt.date || appt.appointmentDate || context.date) &&
+        String(context.eventType || '').match(/^(SURVEY|MOVE)_(SCHEDULED|RESCHEDULED)$/)
+          ? (appt.date || appt.appointmentDate || context.date)
+          : (jb.jobDate || jb.date)
+      ),
       status: jb.status || '',
       pickupAddress: formatAddressString(jb.load),
       deliveryAddress: formatAddressString(jb.unload),
     },
     appointment: {
       ...appt,
-      date: formatDutchDate(appt.date || appt.appointmentDate),
-      time: formatTime(appt.startTime || appt.time || appt.appointmentTime),
+      date: formatDutchDate(appt.date || appt.appointmentDate || context.date),
+      time: formatTime(appt.startTime || appt.time || appt.appointmentTime || context.time),
+      endTime: formatTime(appt.endTime || context.endTime),
       appointmentType: appt.appointmentType || 'Consultation',
-      location: formatAddressString(appt.departureLocation || appt.location),
+      location: formatAddressString(appt.departureLocation || appt.workLocation || appt.location),
     },
+    date: formatDutchDate(appt.date || appt.appointmentDate || context.date || inv.date || jb.jobDate || jb.date),
+    time: formatTime(appt.startTime || appt.time || appt.appointmentTime || context.time),
     data: ext,
     extraData: ext,
     code: context.code || (invId ? `/${invId}` : ''),

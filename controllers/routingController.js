@@ -1,5 +1,5 @@
 const axios = require('axios');
-const { roundToTwo, calculateHaversineFallback } = require('../utils/routeCalculator');
+const { roundToTwo } = require('../utils/routeCalculator');
 
 const getOrsApiKey = () => {
   return process.env.OPENROUTESERVICE_KEY || '5b3ce3597851110001cf6248495a99f209a54de397d7d927a4a3f00b';
@@ -77,15 +77,11 @@ exports.calculateDirections = async (req, res) => {
       console.warn('[Routing] OSRM routing failed, falling back to Haversine:', osrmErr.message);
     }
 
-    // 3. Tier 3: Haversine Fallback
-    const fallback = calculateHaversineFallback([startLon, startLat], [endLon, endLat]);
-    return res.status(200).json({
-      success: true,
-      distanceKm: fallback.distanceKm,
-      durationHours: fallback.durationHours,
-      source: fallback.source,
-      isFallback: fallback.isFallback,
-      status: fallback.status,
+    // 3. No silent Haversine fallback: report routing unavailability explicitly (A3.3)
+    return res.status(503).json({
+      success: false,
+      error: 'ROUTING_UNAVAILABLE',
+      message: 'Route calculation failed. Routing services are unavailable.',
     });
   } catch (error) {
     console.error('[Routing Controller Error]:', error);

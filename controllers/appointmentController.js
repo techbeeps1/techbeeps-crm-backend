@@ -5,6 +5,7 @@ const Company = require('../models/companyModel');
 const { checkResourceConflicts } = require('../utils/resourceConflictEngine');
 const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
 const { toAmsterdamUtcInstant, normalizeDateOnly } = require('../utils/timezoneUtil');
+const { isDutchCustomer, formatDutchDate } = require('../utils/dutchLocaleUtil');
 
 /**
  * Normalizes input time into authoritative Europe/Amsterdam UTC Date instant
@@ -221,16 +222,21 @@ exports.createAppointment = async (req, res) => {
           const idempotencyKey = `APPT-PUB-${newAppointment._id}-${new Date(date).getTime()}-${eventType}`;
 
           const company = await Company.findOne();
+          const formattedDate = formatDutchDate(date);
+          const isNl = isDutchCustomer(customer);
+          const apptSubject = isNl
+            ? `Universal Movers: ${isSurvey ? 'Taxatie-afspraak' : 'Verhuisafspraak'} bevestigd voor ${formattedDate}`
+            : `Universal Movers: ${isSurvey ? 'Survey' : 'Move'} Appointment Confirmed for ${formattedDate}`;
           const dispatchRes = await dispatchOutboxEmail({
             eventType,
             recipient,
-            subject: `Universal Movers: ${isSurvey ? 'Survey' : 'Move'} Appointment Confirmed for ${new Date(date).toLocaleDateString('en-GB')}`,
+            subject: apptSubject,
             context: {
               company,
               customer,
               job: jobDoc,
               appointment: newAppointment,
-              date: new Date(date).toLocaleDateString('en-GB'),
+              date: formattedDate,
             },
             idempotencyKey,
           });
@@ -554,16 +560,21 @@ exports.updateAppointment = async (req, res) => {
           const idempotencyKey = `APPT-PUB-${appointment._id}-${new Date(curDate).getTime()}-${eventType}`;
 
           const company = await Company.findOne();
+          const formattedDate = formatDutchDate(curDate);
+          const isNl = isDutchCustomer(customer);
+          const apptSubject = isNl
+            ? `Universal Movers: ${isSurvey ? 'Taxatie-afspraak' : 'Verhuisafspraak'} ${isRescheduled ? 'verzet naar' : 'bevestigd voor'} ${formattedDate}`
+            : `Universal Movers: ${isSurvey ? 'Survey' : 'Move'} Appointment ${isRescheduled ? 'Rescheduled' : 'Confirmed'} for ${formattedDate}`;
           const dispatchRes = await dispatchOutboxEmail({
             eventType,
             recipient,
-            subject: `Universal Movers: ${isSurvey ? 'Survey' : 'Move'} Appointment ${isRescheduled ? 'Rescheduled' : 'Confirmed'} for ${new Date(curDate).toLocaleDateString('en-GB')}`,
+            subject: apptSubject,
             context: {
               company,
               customer,
               job: jobDoc,
               appointment,
-              date: new Date(curDate).toLocaleDateString('en-GB'),
+              date: formattedDate,
             },
             idempotencyKey,
           });

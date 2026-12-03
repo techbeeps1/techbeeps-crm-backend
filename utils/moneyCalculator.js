@@ -32,15 +32,17 @@ function calculateCommercialTotals(payload = {}) {
     const item = (rawItem && typeof rawItem.toObject === 'function')
       ? rawItem.toObject()
       : (rawItem && rawItem._doc ? { ...rawItem._doc } : (rawItem || {}));
+    const isEnabled = item.enabled !== false && item.enabled !== 'false';
     const rawQty = item.quantity;
     const qty = (rawQty !== undefined && rawQty !== null && rawQty !== '') ? Number(rawQty) : 0;
     const rawPrice = item.price;
     const price = (rawPrice !== undefined && rawPrice !== null && rawPrice !== '') ? Number(rawPrice) : 0;
-    const lineTotal = roundToCents(qty * price);
+    const lineTotal = isEnabled ? roundToCents(qty * price) : 0;
     grossSubtotal += lineTotal;
     
     return {
       ...item,
+      enabled: isEnabled,
       quantity: isNaN(qty) ? 0 : qty,
       price: isNaN(price) ? 0 : price,
       lineTotal,

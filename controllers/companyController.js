@@ -101,32 +101,34 @@ exports.getCompanyDetails = async (req, res) => {
     if (!company) {
       company = await CompanyDetails.create({
         companyName: 'Universal Movers B.V.',
-        companyAddress: 'Starterspand, H.J.E. Wenckebachweg 53-M',
-        companyState: 'Noord-Holland, Amsterdam',
+        companyAddress: '',
+        companyPostalCode: '',
+        companyState: '',
         companyCountry: 'Netherlands',
-        companyEmail: 'info@universalmovers.nl',
-        companyPhone: '+31 20 123 4567',
-        companyWebsite: 'https://universal-movers-front.vercel.app',
-        companyRegNumber: '81234567',
-        companyVatNumber: 'NL861234567B01',
-        companyTaxNumber: 'NL861234567B01',
-        kvkNumber: '81234567',
-        btwNumber: 'NL861234567B01',
-        bankName: 'ABN AMRO Bank',
-        iban: 'NL91 ABNA 0417 1643 00',
-        bic: 'ABNANL2A',
-        logoUrl: 'https://pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f.r2.dev/logos/universal_movers_logo.png'
+        companyEmail: process.env.SMTP_USER || '',
+        companyPhone: '',
+        companyWebsite: '',
+        companyRegNumber: '',
+        companyVatNumber: '',
+        companyTaxNumber: '',
+        kvkNumber: '',
+        btwNumber: '',
+        bankName: '',
+        iban: '',
+        bic: '',
+        logoUrl: ''
       });
     }
     const compObj = company.toObject ? company.toObject() : { ...company };
-    compObj.kvkNumber = compObj.kvkNumber || compObj.companyRegNumber || '81234567';
-    compObj.btwNumber = compObj.btwNumber || compObj.companyVatNumber || compObj.companyTaxNumber || 'NL861234567B01';
+    compObj.kvkNumber = compObj.kvkNumber || compObj.companyRegNumber || '';
+    compObj.btwNumber = compObj.btwNumber || compObj.companyVatNumber || compObj.companyTaxNumber || '';
     compObj.companyRegNumber = compObj.kvkNumber;
     compObj.companyVatNumber = compObj.btwNumber;
     compObj.companyTaxNumber = compObj.btwNumber;
-    compObj.bankName = compObj.bankName || 'ABN AMRO Bank';
-    compObj.iban = compObj.iban || 'NL91 ABNA 0417 1643 00';
-    compObj.bic = compObj.bic || 'ABNANL2A';
+    compObj.companyPostalCode = compObj.companyPostalCode || compObj.postcode || '';
+    compObj.bankName = compObj.bankName || '';
+    compObj.iban = compObj.iban || '';
+    compObj.bic = compObj.bic || '';
     res.status(200).json(compObj);
   } catch (error) {
     res.status(500).json({ message: "Server Error" });
@@ -139,6 +141,8 @@ exports.saveCompanyDetails = async (req, res) => {
     const {
       companyName,
       companyAddress,
+      companyPostalCode,
+      postcode,
       companyState,
       companyCountry,
       companyEmail,
@@ -155,34 +159,41 @@ exports.saveCompanyDetails = async (req, res) => {
       logoUrl,
     } = req.body;
 
-    const resolvedKvk = kvkNumber || companyRegNumber || '81234567';
-    const resolvedBtw = btwNumber || companyVatNumber || companyTaxNumber || 'NL861234567B01';
-    const resolvedBank = bankName || 'ABN AMRO Bank';
-    const resolvedIban = iban || 'NL91 ABNA 0417 1643 00';
-    const resolvedBic = bic || 'ABNANL2A';
+    const resolvedKvk = kvkNumber !== undefined ? kvkNumber : (companyRegNumber !== undefined ? companyRegNumber : '');
+    const resolvedBtw = btwNumber !== undefined ? btwNumber : (companyVatNumber !== undefined ? companyVatNumber : (companyTaxNumber !== undefined ? companyTaxNumber : ''));
+    const resolvedPostalCode = companyPostalCode !== undefined ? companyPostalCode : (postcode !== undefined ? postcode : '');
+    const resolvedBank = bankName !== undefined ? bankName : '';
+    const resolvedIban = iban !== undefined ? iban : '';
+    const resolvedBic = bic !== undefined ? bic : '';
 
     let company = await CompanyDetails.findOne();
     if (company) {
-      company.companyName = companyName || company.companyName;
-      company.companyAddress = companyAddress || company.companyAddress;
-      company.companyState = companyState || company.companyState;
-      company.companyCountry = companyCountry || company.companyCountry;
-      company.companyEmail = companyEmail || company.companyEmail;
-      company.companyPhone = companyPhone || company.companyPhone;
-      company.companyWebsite = companyWebsite || company.companyWebsite;
-      company.companyTaxNumber = resolvedBtw;
-      company.companyVatNumber = resolvedBtw;
-      company.companyRegNumber = resolvedKvk;
-      company.kvkNumber = resolvedKvk;
-      company.btwNumber = resolvedBtw;
-      company.bankName = resolvedBank;
-      company.iban = resolvedIban;
-      company.bic = resolvedBic;
-      if (logoUrl) company.logoUrl = logoUrl;
+      if (companyName !== undefined) company.companyName = companyName;
+      if (companyAddress !== undefined) company.companyAddress = companyAddress;
+      if (companyPostalCode !== undefined || postcode !== undefined) company.companyPostalCode = resolvedPostalCode;
+      if (companyState !== undefined) company.companyState = companyState;
+      if (companyCountry !== undefined) company.companyCountry = companyCountry;
+      if (companyEmail !== undefined) company.companyEmail = companyEmail;
+      if (companyPhone !== undefined) company.companyPhone = companyPhone;
+      if (companyWebsite !== undefined) company.companyWebsite = companyWebsite;
+      if (kvkNumber !== undefined || companyRegNumber !== undefined) {
+        company.companyRegNumber = resolvedKvk;
+        company.kvkNumber = resolvedKvk;
+      }
+      if (btwNumber !== undefined || companyVatNumber !== undefined || companyTaxNumber !== undefined) {
+        company.companyTaxNumber = resolvedBtw;
+        company.companyVatNumber = resolvedBtw;
+        company.btwNumber = resolvedBtw;
+      }
+      if (bankName !== undefined) company.bankName = resolvedBank;
+      if (iban !== undefined) company.iban = resolvedIban;
+      if (bic !== undefined) company.bic = resolvedBic;
+      if (logoUrl !== undefined) company.logoUrl = logoUrl;
     } else {
       company = new CompanyDetails({
         companyName,
         companyAddress,
+        companyPostalCode: resolvedPostalCode,
         companyState,
         companyCountry,
         companyEmail,

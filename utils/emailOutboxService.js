@@ -7,6 +7,26 @@ const Reporting = require('../models/reporting');
 const CompanyDetails = require('../models/companyModel');
 const { calculateInvoiceBalance } = require('./financialLedger');
 const { renderEmailTemplate, formatDutchDate, formatTime } = require('./emailTemplateUtil');
+const { isDutchCustomer } = require('./dutchLocaleUtil');
+
+function getDutchFallbackTemplateHtml(eventType) {
+  switch (eventType) {
+    case 'QUOTE_SENT':
+      return `<p>Beste {{customer.firstName}},</p><p>Hartelijk dank voor uw aanvraag. Bijgevoegd vindt u onze offerte <strong>#{{invoice.index}}</strong> d.d. <strong>{{invoice.date}}</strong> (geldig tot <strong>{{invoice.dueDate}}</strong>).</p><p>Het totaalbedrag bedraagt <strong>{{currencySymbol}} {{invoice.total}}</strong>. U kunt de offerte eenvoudig bekijken en accepteren via onderstaande link:</p><p><a href="{{acceptQuoteUrl}}">Offerte bekijken &amp; accepteren</a></p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'QUOTE_ACCEPTED':
+      return `<p>Beste {{customer.firstName}},</p><p>Hartelijk dank! Wij bevestigen hierbij dat uw offerte <strong>#{{invoice.index}}</strong> is geaccepteerd.</p><p>Totaalbedrag: <strong>{{currencySymbol}} {{invoice.total}}</strong>.</p><p>Wij nemen spoedig contact met u op voor de verdere planning.</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'QUOTE_REMINDER':
+      return `<p>Beste {{customer.firstName}},</p><p>Graag herinneren wij u aan offerte <strong>#{{invoice.index}}</strong> d.d. <strong>{{invoice.date}}</strong> (geldig tot <strong>{{invoice.dueDate}}</strong>) ter waarde van <strong>{{currencySymbol}} {{invoice.total}}</strong>.</p><p><a href="{{acceptQuoteUrl}}">Offerte bekijken &amp; accepteren</a></p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'SURVEY_SCHEDULED':
+    case 'SURVEY_RESCHEDULED':
+      return `<p>Beste {{customer.firstName}},</p><p>Hierbij bevestigen wij uw taxatie-afspraak op <strong>{{appointment.date}}</strong> om <strong>{{appointment.time}}</strong>.</p><p>Locatie: {{appointment.location}}</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'MOVE_SCHEDULED':
+    case 'MOVE_RESCHEDULED':
+      return `<p>Beste {{customer.firstName}},</p><p>Uw verhuisopdracht <strong>#{{job.jobNumber}}</strong> is ingepland op <strong>{{appointment.date}}</strong> om <strong>{{appointment.time}}</strong>.</p><p>Vertrekadres: {{job.pickupAddress}}<br/>Bestemmingsadres: {{job.deliveryAddress}}</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    default:
+      return null;
+  }
+}
 
 /**
  * Standardized Canonical Email Event Types
@@ -514,9 +534,12 @@ async function dispatchOutboxEmail(options = {}) {
   }
 
   // 5. Template Resolution
+  const isNl = isDutchCustomer(context.customer);
   const template = await resolveTemplateForEvent(eventType, emailTemplateId, appSettings);
-  const templateHtml = template?.htmlContent || `<p>Dear {{customer.firstName}},</p><p>Notice regarding ${eventType}.</p>`;
-  const templateName = template?.name || 'Default Template';
+  const isTemplateExplicitlyDutch = template?.name && /\b(nl|dutch|nederlands)\b/i.test(template.name);
+  const dutchFallbackHtml = (isNl && !isTemplateExplicitlyDutch && !emailTemplateId) ? getDutchFallbackTemplateHtml(eventType) : null;
+  const templateHtml = dutchFallbackHtml || template?.htmlContent || `<p>${isNl ? 'Beste' : 'Dear'} {{customer.firstName}},</p><p>${isNl ? 'Bericht betreffende' : 'Notice regarding'} ${eventType}.</p>`;
+  const templateName = dutchFallbackHtml ? `Dutch (${eventType})` : (template?.name || 'Default Template');
 
   // 6. Template Rendering
   const renderedHtml = renderEmailTemplate(templateHtml, {
@@ -535,36 +558,77 @@ async function dispatchOutboxEmail(options = {}) {
   let finalSubject = customSubject;
   if (!finalSubject) {
     const invIndex = reconciledInvoice?.index || '';
-    switch (eventType) {
-      case EMAIL_EVENTS.QUOTE_ACCEPTED:
-        finalSubject = `Confirmation: Quotation #${invIndex} Accepted - ${company.companyName || 'Universal Movers'}`;
-        break;
-      case EMAIL_EVENTS.QUOTE_SENT:
-        finalSubject = `Quotation #${invIndex} from ${company.companyName || 'Universal Movers'}`;
-        break;
-      case EMAIL_EVENTS.QUOTE_REMINDER:
-        finalSubject = `Reminder: Quotation #${invIndex} - ${company.companyName || 'Universal Movers'}`;
-        break;
-      case EMAIL_EVENTS.INVOICE_ISSUED:
-        finalSubject = `Invoice #${invIndex} from ${company.companyName || 'Universal Movers'}`;
-        break;
-      case EMAIL_EVENTS.INVOICE_REMINDER:
-        finalSubject = `Payment Reminder: Invoice #${invIndex} - Outstanding Balance ${appSettings?.currencySymbol || '€'} ${reconciledInvoice?.balanceDue?.toFixed(2) || ''}`;
-        break;
-      case EMAIL_EVENTS.PAYMENT_RECEIVED:
-        finalSubject = `Payment Receipt Confirmed: Invoice #${invIndex} - ${company.companyName || 'Universal Movers'}`;
-        break;
-      case EMAIL_EVENTS.SURVEY_SCHEDULED:
-        finalSubject = `Appointment Confirmed: Survey & Inspection - ${company.companyName || 'Universal Movers'}`;
-        break;
-      case EMAIL_EVENTS.MOVE_SCHEDULED:
-        finalSubject = `Move Order Confirmed #${context.job?.jobNumber || context.job?.index || ''} - ${company.companyName || 'Universal Movers'}`;
-        break;
-      case EMAIL_EVENTS.POST_MOVE_THANKYOU:
-        finalSubject = `Thank You for Choosing ${company.companyName || 'Universal Movers'}!`;
-        break;
-      default:
-        finalSubject = `${company.companyName || 'Universal Movers'} Notification`;
+    const compName = company.companyName || 'Universal Movers';
+    if (isNl) {
+      switch (eventType) {
+        case EMAIL_EVENTS.QUOTE_ACCEPTED:
+          finalSubject = `Bevestiging: Offerte #${invIndex} Geaccepteerd - ${compName}`;
+          break;
+        case EMAIL_EVENTS.QUOTE_SENT:
+          finalSubject = `Offerte #${invIndex} van ${compName}`;
+          break;
+        case EMAIL_EVENTS.QUOTE_REMINDER:
+          finalSubject = `Herinnering: Offerte #${invIndex} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.INVOICE_ISSUED:
+          finalSubject = `Factuur #${invIndex} van ${compName}`;
+          break;
+        case EMAIL_EVENTS.INVOICE_REMINDER:
+          finalSubject = `Betalingsherinnering: Factuur #${invIndex} - Openstaand saldo ${appSettings?.currencySymbol || '€'} ${reconciledInvoice?.balanceDue?.toFixed(2) || ''}`;
+          break;
+        case EMAIL_EVENTS.PAYMENT_RECEIVED:
+          finalSubject = `Betalingsbewijs bevestigd: Factuur #${invIndex} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.SURVEY_SCHEDULED:
+          finalSubject = `Afspraak bevestigd: Taxatie & Inspectie - ${compName}`;
+          break;
+        case EMAIL_EVENTS.SURVEY_RESCHEDULED:
+          finalSubject = `Afspraak verzet: Taxatie & Inspectie - ${compName}`;
+          break;
+        case EMAIL_EVENTS.MOVE_SCHEDULED:
+          finalSubject = `Verhuisopdracht bevestigd #${context.job?.jobNumber || context.job?.index || ''} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.MOVE_RESCHEDULED:
+          finalSubject = `Verhuisopdracht verzet #${context.job?.jobNumber || context.job?.index || ''} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.POST_MOVE_THANKYOU:
+          finalSubject = `Bedankt voor het kiezen van ${compName}!`;
+          break;
+        default:
+          finalSubject = `${compName} Bericht`;
+      }
+    } else {
+      switch (eventType) {
+        case EMAIL_EVENTS.QUOTE_ACCEPTED:
+          finalSubject = `Confirmation: Quotation #${invIndex} Accepted - ${compName}`;
+          break;
+        case EMAIL_EVENTS.QUOTE_SENT:
+          finalSubject = `Quotation #${invIndex} from ${compName}`;
+          break;
+        case EMAIL_EVENTS.QUOTE_REMINDER:
+          finalSubject = `Reminder: Quotation #${invIndex} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.INVOICE_ISSUED:
+          finalSubject = `Invoice #${invIndex} from ${compName}`;
+          break;
+        case EMAIL_EVENTS.INVOICE_REMINDER:
+          finalSubject = `Payment Reminder: Invoice #${invIndex} - Outstanding Balance ${appSettings?.currencySymbol || '€'} ${reconciledInvoice?.balanceDue?.toFixed(2) || ''}`;
+          break;
+        case EMAIL_EVENTS.PAYMENT_RECEIVED:
+          finalSubject = `Payment Receipt Confirmed: Invoice #${invIndex} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.SURVEY_SCHEDULED:
+          finalSubject = `Appointment Confirmed: Survey & Inspection - ${compName}`;
+          break;
+        case EMAIL_EVENTS.MOVE_SCHEDULED:
+          finalSubject = `Move Order Confirmed #${context.job?.jobNumber || context.job?.index || ''} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.POST_MOVE_THANKYOU:
+          finalSubject = `Thank You for Choosing ${compName}!`;
+          break;
+        default:
+          finalSubject = `${compName} Notification`;
+      }
     }
   }
 
@@ -599,9 +663,9 @@ async function dispatchOutboxEmail(options = {}) {
       totalPaid: reconciledInvoice?.totalPaid,
       originalTotal: reconciledInvoice?.originalTotal,
       dueDate: reconciledInvoice?.dueDate,
-      appointmentDate: context.appointment?.date,
-      appointmentTime: context.appointment?.time,
-      jobDate: context.job?.jobDate,
+      appointmentDate: formatDutchDate(context.appointment?.date || context.appointment?.appointmentDate || context.date),
+      appointmentTime: formatTime(context.appointment?.startTime || context.appointment?.time || context.appointment?.appointmentTime || context.time),
+      jobDate: formatDutchDate(context.job?.jobDate || context.job?.date),
     },
     attachments: attachments.map(a => ({
       filename: a.filename,

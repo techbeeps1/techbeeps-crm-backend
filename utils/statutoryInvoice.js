@@ -3,21 +3,21 @@ const { resolveTaxRate } = require('./taxCatalog');
 
 const APPROVED_COMPANY_DETAILS = {
   companyName: 'Universal Movers B.V.',
-  companyAddress: 'Starterspand, H.J.E. Wenckebachweg 53-M',
-  companyState: 'Noord-Holland, Amsterdam',
-  companyPostalCode: '1096 AK',
+  companyAddress: '',
+  companyState: '',
+  companyPostalCode: '',
   companyCountry: 'Netherlands',
-  companyEmail: 'info@universalmovers.nl',
-  companyPhone: '+31 20 123 4567',
-  companyWebsite: 'https://universal-movers-front.vercel.app',
-  companyRegNumber: '81234567',
-  companyVatNumber: 'NL861234567B01',
-  companyTaxNumber: 'NL861234567B01',
-  kvkNumber: '81234567',
-  btwNumber: 'NL861234567B01',
-  bankName: 'ABN AMRO Bank',
-  iban: 'NL91 ABNA 0417 1643 00',
-  bic: 'ABNANL2A',
+  companyEmail: '',
+  companyPhone: '',
+  companyWebsite: '',
+  companyRegNumber: '',
+  companyVatNumber: '',
+  companyTaxNumber: '',
+  kvkNumber: '',
+  btwNumber: '',
+  bankName: '',
+  iban: '',
+  bic: '',
   logoUrl: 'https://pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f.r2.dev/logos/universal_movers_logo.png',
 };
 
@@ -149,18 +149,31 @@ function generateBtwSpecificationHtml(breakdown = [], sym = '€', fmtFn) {
 }
 
 function generatePaymentInstructionsHtml(company = {}, sym = '€') {
-  const c = { ...APPROVED_COMPANY_DETAILS, ...company };
+  const c = { ...APPROVED_COMPANY_DETAILS, ...(company && typeof company.toObject === 'function' ? company.toObject() : company) };
+  const bankParts = [
+    c.bankName ? `Bank: <strong>${c.bankName}</strong>` : '',
+    c.iban ? `IBAN: <strong>${c.iban}</strong>` : '',
+    c.bic ? `BIC/SWIFT: <strong>${c.bic}</strong>` : '',
+  ].filter(Boolean);
+  const kvk = c.kvkNumber || c.companyRegNumber || '';
+  const btw = c.btwNumber || c.companyVatNumber || c.companyTaxNumber || '';
+  const regParts = [
+    kvk ? `KVK-nummer: <strong>${kvk}</strong>` : '',
+    btw ? `Btw-identificatienummer: <strong>${btw}</strong>` : '',
+  ].filter(Boolean);
+  if (bankParts.length === 0 && regParts.length === 0) return '';
   return `
     <div style="margin-top: 15px; padding: 10px 14px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; font-size: 11px; line-height: 1.5; color: #334155;">
       <strong>Betalingsinstructies (Payment Details):</strong><br/>
-      Bank: <strong>${c.bankName}</strong> &bull; IBAN: <strong>${c.iban}</strong> &bull; BIC/SWIFT: <strong>${c.bic}</strong><br/>
-      KVK-nummer: <strong>${c.kvkNumber || c.companyRegNumber}</strong> &bull; Btw-identificatienummer: <strong>${c.btwNumber || c.companyVatNumber}</strong>
+      ${bankParts.length > 0 ? bankParts.join(' &bull; ') + '<br/>' : ''}
+      ${regParts.join(' &bull; ')}
     </div>
   `;
 }
 
-function generateTotalsBreakdownHtml(invoice = {}, sym = '€', fmtFn) {
+function generateTotalsBreakdownHtml(invoice = {}, sym = '€', fmtFn, locale = 'en') {
   const fmt = fmtFn || ((n) => `${sym} ${Number(n || 0).toFixed(2)}`);
+  const isNl = String(locale || 'en').toLowerCase().startsWith('nl');
   const subTotal = Number(invoice.subTotal !== undefined ? invoice.subTotal : (invoice.subtotal || 0));
   const discountPct = Number(invoice.discount || 0);
   const discountedPrice = Number(invoice.discountedPrice !== undefined ? invoice.discountedPrice : (discountPct > 0 ? (subTotal * discountPct / 100) : 0));
@@ -174,25 +187,25 @@ function generateTotalsBreakdownHtml(invoice = {}, sym = '€', fmtFn) {
   return `
     <div class="totals-card" style="margin-left: auto; width: 300px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px 16px; margin-bottom: 25px; font-size: 13px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
       <div class="total-row" style="display: flex; justify-content: space-between; padding: 4px 0; color: #475569;">
-        <span>Subtotal (${isInclusive ? 'Incl. BTW' : 'Excl. BTW'}):</span>
+        <span>${isNl ? 'Subtotaal' : 'Subtotal'} (${isInclusive ? 'Incl. BTW' : 'Excl. BTW'}):</span>
         <span style="font-weight: 600; color: #1e293b;">${fmt(subTotal)}</span>
       </div>
       ${hasDiscount ? `
       <div class="total-row" style="display: flex; justify-content: space-between; padding: 4px 0; color: #dc2626;">
-        <span>Discount (${discountPct}%):</span>
+        <span>${isNl ? 'Korting' : 'Discount'} (${discountPct}%):</span>
         <span style="font-weight: 600;">-${fmt(discountedPrice)}</span>
       </div>
       <div class="total-row" style="display: flex; justify-content: space-between; padding: 4px 0; color: #475569; border-top: 1px dashed #cbd5e1; margin-top: 2px; padding-top: 4px;">
-        <span>Net Taxable Base:</span>
+        <span>${isNl ? 'Netto grondslag' : 'Net Taxable Base'}:</span>
         <span style="font-weight: 600; color: #1e293b;">${fmt(net)}</span>
       </div>
       ` : ''}
       <div class="total-row" style="display: flex; justify-content: space-between; padding: 4px 0; color: #475569;">
-        <span>BTW (Tax):</span>
-        <span style="font-weight: 600; color: #1e293b;">+${fmt(btw)}</span>
+        <span>${isInclusive ? (isNl ? 'Waarvan BTW (incl.)' : 'Included BTW') : (isNl ? 'BTW' : 'BTW (Tax)')}:</span>
+        <span style="font-weight: 600; color: #1e293b;">${isInclusive ? fmt(btw) : `+${fmt(btw)}`}</span>
       </div>
       <div class="total-row grand" style="display: flex; justify-content: space-between; border-top: 2px solid #3c50e0; margin-top: 8px; padding-top: 8px; font-size: 15px; font-weight: 800; color: #0f172a;">
-        <span>Total Amount:</span>
+        <span>${isNl ? 'Totaalbedrag' : 'Total Amount'}${isInclusive ? ' (Incl. BTW)' : ''}:</span>
         <span>${fmt(total)}</span>
       </div>
     </div>

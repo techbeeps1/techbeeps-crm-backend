@@ -1,4 +1,5 @@
 const Activity = require("../models/activityModel");
+const { extractAuthToken } = require("../middlewares/authMiddlerware");
 
 /**
  * Universal Movers CRM - Activity Controller
@@ -13,7 +14,7 @@ exports.createActivity = async (req, res) => {
 
     const hasStaffAuth = Boolean(
       req.user ||
-      (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) ||
+      extractAuthToken(req) ||
       payload.isStaffPreview
     );
 

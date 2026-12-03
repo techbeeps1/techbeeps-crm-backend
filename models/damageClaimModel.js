@@ -328,28 +328,11 @@ const damageClaimSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Auto-generate claim number: CLM-YYYY-XXXX
+// Auto-generate monotonic claim number: CLM-YYYY-XXXX (never reuses deleted numbers)
 damageClaimSchema.pre('save', async function () {
   if (!this.claimNumber) {
-    const currentYear = new Date().getFullYear();
-    const prefix = `CLM-${currentYear}-`;
-
-    const lastClaim = await this.constructor
-      .findOne({ claimNumber: new RegExp(`^${prefix}`) })
-      .sort({ createdAt: -1 });
-
-    let nextNumber = 1;
-    if (lastClaim && lastClaim.claimNumber) {
-      const parts = lastClaim.claimNumber.split('-');
-      if (parts.length === 3) {
-        const parsed = parseInt(parts[2], 10);
-        if (!isNaN(parsed)) {
-          nextNumber = parsed + 1;
-        }
-      }
-    }
-
-    this.claimNumber = `${prefix}${String(nextNumber).padStart(4, '0')}`;
+    const { getNextClaimNumber } = require('../utils/sequenceGenerator');
+    this.claimNumber = await getNextClaimNumber();
   }
 });
 

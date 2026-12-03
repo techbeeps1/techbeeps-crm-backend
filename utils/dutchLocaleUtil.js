@@ -142,11 +142,48 @@ function formatDutchMoney(amount, locale = 'nl') {
   return `€ ${num.toFixed(2)}`;
 }
 
+function isDutchCustomer(customer) {
+  if (!customer) return false;
+  const taal = String(customer.taal || customer.language || '').trim().toLowerCase();
+  return taal === 'dutch' || taal === 'nl' || taal === 'nederlands' || taal.startsWith('nl-');
+}
+
+function translatePdfHtmlToDutch(html) {
+  if (!html || typeof html !== 'string') return html;
+  const replacements = [
+    [/\bQuotation\b/g, 'Offerte'],
+    [/\bQuote Number\b/gi, 'Offertenummer'],
+    [/\bQuote Date\b/gi, 'Offertedatum'],
+    [/\bValid Until\b/gi, 'Geldig tot'],
+    [/\bExpiry Date\b/gi, 'Vervaldatum'],
+    [/\bDue Date\b/gi, 'Vervaldatum'],
+    [/\bInvoice Date\b/gi, 'Factuurdatum'],
+    [/\bCustomer Details\b/gi, 'Klantgegevens'],
+    [/\bBill To\b/gi, 'Factuuradres'],
+    [/\bMoving From\b/gi, 'Vertrekadres'],
+    [/\bMoving To\b/gi, 'Bestemmingsadres'],
+    [/\bSubtotal\b/g, 'Subtotaal'],
+    [/\bDiscount\b/g, 'Korting'],
+    [/\bTotal Amount\b/gi, 'Totaalbedrag'],
+    [/\bGrand Total\b/gi, 'Eindtotaal'],
+    [/\bTerms &amp; Conditions\b/gi, 'Algemene Voorwaarden'],
+    [/\bTerms & Conditions\b/gi, 'Algemene Voorwaarden'],
+    [/\bPayment Instructions\b/gi, 'Betalingsinstructies'],
+  ];
+  let out = html;
+  for (const [pattern, target] of replacements) {
+    out = out.replace(pattern, target);
+  }
+  return out;
+}
+
 module.exports = {
   ENUM_TRANSLATIONS,
   formatEnumDisplay,
   formatDutchDate,
   formatDutchTime,
   formatDutchMoney,
+  isDutchCustomer,
+  translatePdfHtmlToDutch,
 };
 

@@ -106,14 +106,8 @@ const leadSchema = new mongoose.Schema({
 
 leadSchema.pre('save', async function () {
     if (this.isNew && !this.leadIndex) {
-      try {
-        const lastLead = await this.constructor
-          .findOne()
-          .sort({ leadIndex: -1 });
-        this.leadIndex = lastLead && lastLead.leadIndex ? lastLead.leadIndex + 1 : 1;
-      } catch (error) {
-        throw error;
-      }
+      const { getNextLeadIndex } = require('../utils/sequenceGenerator');
+      this.leadIndex = await getNextLeadIndex();
     }
 });
 

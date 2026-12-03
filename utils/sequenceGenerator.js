@@ -236,10 +236,89 @@ async function getNextJobIndex(isStaging = false, year = new Date().getFullYear(
   }
 }
 
+/**
+ * Thread-safe monotonic Lead index allocator.
+ * Guarantee: Deleted lead numbers are never reused.
+ */
+async function getNextLeadIndex() {
+  const Lead = mongoose.models.Lead || require('../models/lead');
+  const seqKey = 'lead_index_seq';
+
+  let counter = await Counter.findById(seqKey);
+  if (!counter) {
+    const lastLead = await Lead.findOne({}, 'leadIndex').sort({ leadIndex: -1 }).lean();
+    const maxSeq = lastLead && Number.isFinite(Number(lastLead.leadIndex)) ? Number(lastLead.leadIndex) : 0;
+    counter = await Counter.findOneAndUpdate(
+      { _id: seqKey },
+      { $setOnInsert: { seq: maxSeq } },
+      { upsert: true, returnDocument: 'after' }
+    );
+  }
+
+  while (true) {
+    const updatedCounter = await Counter.findOneAndUpdate(
+      { _id: seqKey },
+      { $inc: { seq: 1 } },
+      { returnDocument: 'after', upsert: true }
+    );
+    const candidate = Number(updatedCounter.seq);
+    const exists = await Lead.findOne({ leadIndex: candidate }, '_id').lean();
+    if (!exists) {
+      return candidate;
+    }
+  }
+}
+
+/**
+ * Thread-safe monotonic DamageClaim number allocator (CLM-YYYY-XXXX).
+ * Guarantee: Deleted claim numbers are never reused.
+ */
+async function getNextClaimNumber(year = new Date().getFullYear()) {
+  const DamageClaim = mongoose.models.DamageClaim || require('../models/damageClaimModel');
+  const prefix = `CLM-${year}-`;
+  const seqKey = `claim_seq_${year}`;
+
+  let counter = await Counter.findById(seqKey);
+  if (!counter) {
+    const existingClaims = await DamageClaim.find(
+      { claimNumber: new RegExp(`^CLM-${year}-(\\d+)$`) },
+      'claimNumber'
+    ).lean();
+    let maxSeq = 0;
+    for (const c of existingClaims) {
+      const m = String(c.claimNumber || '').match(/(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxSeq) maxSeq = n;
+      }
+    }
+    counter = await Counter.findOneAndUpdate(
+      { _id: seqKey },
+      { $setOnInsert: { seq: maxSeq } },
+      { upsert: true, returnDocument: 'after' }
+    );
+  }
+
+  while (true) {
+    const updatedCounter = await Counter.findOneAndUpdate(
+      { _id: seqKey },
+      { $inc: { seq: 1 } },
+      { returnDocument: 'after', upsert: true }
+    );
+    const candidate = `${prefix}${String(updatedCounter.seq).padStart(4, '0')}`;
+    const exists = await DamageClaim.findOne({ claimNumber: candidate }, '_id').lean();
+    if (!exists) {
+      return candidate;
+    }
+  }
+}
+
 module.exports = {
   isStagingEnvironment,
   getNextInvoiceIndex,
   getNextCreditNoteIndex,
   getNextQuoteIndex,
   getNextJobIndex,
+  getNextLeadIndex,
+  getNextClaimNumber,
 };

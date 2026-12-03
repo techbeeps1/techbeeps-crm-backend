@@ -21,11 +21,12 @@ const { resolveTaxRate } = require('../utils/taxCatalog');
 const { validateAcceptanceEligibility, executeAcceptance } = require('../utils/quoteAcceptanceEngine');
 const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
 
+const { extractAuthToken } = require('../middlewares/authMiddlerware');
+
 function getAuthenticatedStaff(req) {
   if (req.user) return req.user;
-  const authHeader = req.header ? req.header('Authorization') : req.headers?.['authorization'];
-  const token = (authHeader && authHeader.startsWith('Bearer ')) ? authHeader.replace('Bearer ', '').trim() : null;
-  if (!token || token === 'null' || token === 'undefined') return null;
+  const token = extractAuthToken(req);
+  if (!token) return null;
   try {
     const jwtSecret = process.env.JWT_SECRET;
     if (!jwtSecret) return null;
@@ -264,14 +265,7 @@ exports.updateInvoice = async (req, res) => {
   const payloadKeys = Object.keys(updatedData);
   const isPublicAcceptanceOnly = isAcceptingQuote && payloadKeys.every(k => allowedPublicFields.includes(k));
 
-  let decodedUser = null;
-  const authHeader = req.header('Authorization');
-  const token = (authHeader && authHeader.startsWith('Bearer ')) ? authHeader.replace('Bearer ', '').trim() : null;
-  if (token && token !== 'null' && token !== 'undefined') {
-    try {
-      decodedUser = jwt.verify(token, process.env.JWT_SECRET);
-    } catch (err) {}
-  }
+  const decodedUser = getAuthenticatedStaff(req);
 
   // If this update is attempting to accept a quotation, strictly route through the acceptance state machine!
   if (isAcceptingQuote) {
@@ -765,6 +759,23 @@ exports.DownloadInvoicePDF = async (req, res) => {
 const puppeteer = require("puppeteer-core");
 const chromium = require("@sparticuz/chromium");
 async function generatePdf(htmlContent, data) {
+  const { ENUM_TRANSLATIONS, isDutchCustomer, translatePdfHtmlToDutch, formatDutchDate } = require('../utils/dutchLocaleUtil');
+  const { normalizeCompany } = require('../utils/emailTemplateUtil');
+  const fs = require('fs');
+  const path = require('path');
+  const isNl = isDutchCustomer(data?.customer);
+
+  const normalizedCompany = normalizeCompany(data?.company);
+  if (normalizedCompany.logoUrl && normalizedCompany.logoUrl.startsWith('/uploads/')) {
+    const localLogoPath = path.join(__dirname, '..', normalizedCompany.logoUrl);
+    if (fs.existsSync(localLogoPath)) {
+      const ext = path.extname(localLogoPath).toLowerCase().replace('.', '') || 'png';
+      const mime = ext === 'jpg' ? 'jpeg' : ext;
+      normalizedCompany.logoUrl = `data:image/${mime};base64,${fs.readFileSync(localLogoPath).toString('base64')}`;
+    }
+  }
+  data = { ...data, company: normalizedCompany, logoUrl: normalizedCompany.logoUrl };
+
   const sym = data.currencySymbol || '€';
   const pos = data.currencyPosition || 'before';
   const dec = data.currencyDecimals !== undefined ? data.currencyDecimals : 2;
@@ -773,19 +784,29 @@ async function generatePdf(htmlContent, data) {
     return pos === 'after' ? `${val} ${sym}` : `${sym} ${val}`;
   };
 
+  if (data?.invoice) {
+    const invObj = data.invoice.toObject ? data.invoice.toObject() : { ...data.invoice };
+    if (invObj.date) invObj.date = formatDutchDate(invObj.date);
+    if (invObj.dueDate) invObj.dueDate = formatDutchDate(invObj.dueDate);
+    if (invObj.expire_date) invObj.expire_date = formatDutchDate(invObj.expire_date);
+    data = { ...data, invoice: invObj };
+  }
+
   const rows = (data.invoice?.items || []).map((item, idx) => {
+    const isEnabled = item.enabled !== false && item.enabled !== 'false';
     const rawQty = item.quantity;
     const qty = (rawQty !== undefined && rawQty !== null && rawQty !== '') ? Number(rawQty) : 0;
+    const displayQty = Number.isFinite(qty) ? (Number.isInteger(qty) ? qty : Number(qty.toFixed(2))) : 0;
     const rawPrice = item.price;
     const price = (rawPrice !== undefined && rawPrice !== null && rawPrice !== '') ? Number(rawPrice) : 0;
-    const lineTotal = roundToCents(qty * price);
+    const lineTotal = isEnabled ? roundToCents(qty * price) : 0;
     const btwRate = resolveTaxRate ? resolveTaxRate(item.btw) : (Number(item.btw) || 0);
     const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-    const desc = item.description || (item.salesgroup && item.salesgroup.name) || 'Moving Service';
+    const desc = item.description || (item.salesgroup && item.salesgroup.name) || (isNl ? 'Verhuisservice' : 'Moving Service');
     return `
-    <tr style="border-bottom: 1px solid #e2e8f0; background-color: ${bg};">
+    <tr style="border-bottom: 1px solid #e2e8f0; background-color: ${bg};${isEnabled ? '' : ' opacity: 0.55; text-decoration: line-through;'}">
       <td style="padding: 10px 12px; color: #1e293b; font-weight: 500; font-size: 13px;">${desc}</td>
-      <td style="padding: 10px 10px; text-align: center; color: #475569; font-size: 13px;">${qty}</td>
+      <td style="padding: 10px 10px; text-align: center; color: #475569; font-size: 13px;">${displayQty}</td>
       <td style="padding: 10px 12px; text-align: right; color: #475569; font-size: 13px;">${fmt(price)}</td>
       <td style="padding: 10px 12px; text-align: right; font-weight: 700; color: #0f172a; font-size: 13px;">${fmt(lineTotal)}</td>
       <td style="padding: 10px 12px; text-align: right; color: #64748b; font-size: 13px;">${btwRate}%</td>
@@ -797,15 +818,15 @@ async function generatePdf(htmlContent, data) {
     <table style="width: 100%; border-collapse: collapse; margin: 18px 0; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden;">
       <thead>
         <tr style="background-color: #f1f5f9; border-bottom: 2px solid #3c50e0; color: #0f172a; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">
-          <th style="padding: 10px 12px; text-align: left; font-weight: 700; width: 45%;">Description</th>
-          <th style="padding: 10px 10px; text-align: center; font-weight: 700; width: 12%;">Qty</th>
-          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">Unit Price</th>
-          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">Total</th>
+          <th style="padding: 10px 12px; text-align: left; font-weight: 700; width: 45%;">${isNl ? 'Omschrijving' : 'Description'}</th>
+          <th style="padding: 10px 10px; text-align: center; font-weight: 700; width: 12%;">${isNl ? 'Aantal' : 'Qty'}</th>
+          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">${isNl ? 'Eenheidsprijs' : 'Unit Price'}</th>
+          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">${isNl ? 'Totaal' : 'Total'}</th>
           <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 13%;">BTW (%)</th>
         </tr>
       </thead>
       <tbody>
-        ${rows || '<tr><td colspan="5" style="padding: 14px; text-align: center; color: #64748b; font-style: italic;">No items specified</td></tr>'}
+        ${rows || `<tr><td colspan="5" style="padding: 14px; text-align: center; color: #64748b; font-style: italic;">${isNl ? 'Geen regels opgegeven' : 'No items specified'}</td></tr>`}
       </tbody>
     </table>
   `;
@@ -825,7 +846,7 @@ async function generatePdf(htmlContent, data) {
 
   const taxBreakdownHtml = generateBtwSpecificationHtml(data.invoice?.taxBreakdown?.rates || data.invoice?.taxBreakdown, sym, fmt);
   const paymentInstructionsHtml = generatePaymentInstructionsHtml(data.company, sym);
-  const totalsBreakdownHtml = generateTotalsBreakdownHtml(data.invoice, sym, fmt);
+  const totalsBreakdownHtml = generateTotalsBreakdownHtml(data.invoice, sym, fmt, isNl ? 'nl' : 'en');
 
   let populatedHtml = (htmlContent || '')
     .replace(/\$\{[^}]*\}/g, '')
@@ -858,11 +879,13 @@ async function generatePdf(htmlContent, data) {
     populatedHtml = populatedHtml.replace(/<div class="totals-card"[^>]*>[\s\S]*?<\/div>\s*<\/div>/i, totalsBreakdownHtml.trim());
   }
 
-  // EXEC-27: Eradicate raw implementation enums in PDFs
-  const { ENUM_TRANSLATIONS } = require('../utils/dutchLocaleUtil');
+  // EXEC-27 / A6: Eradicate raw implementation enums in PDFs and localize for Dutch customers
   for (const [rawKey, trans] of Object.entries(ENUM_TRANSLATIONS)) {
     const regex = new RegExp(`\\b${rawKey}\\b`, 'g');
-    populatedHtml = populatedHtml.replace(regex, trans.en);
+    populatedHtml = populatedHtml.replace(regex, isNl ? trans.nl : trans.en);
+  }
+  if (isNl) {
+    populatedHtml = translatePdfHtmlToDutch(populatedHtml);
   }
 
   let browser;

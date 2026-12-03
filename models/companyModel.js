@@ -1,8 +1,9 @@
 const mongoose = require('mongoose');
 
 const companyDetailsSchema = new mongoose.Schema({
-  companyName: { type: String},
-  companyAddress: { type: String},
+  companyName: { type: String },
+  companyAddress: { type: String },
+  companyPostalCode: { type: String },
   companyState: { type: String },
   companyCountry: { type: String },
   companyEmail: { type: String },
@@ -13,9 +14,9 @@ const companyDetailsSchema = new mongoose.Schema({
   companyRegNumber: { type: String },
   kvkNumber: { type: String },
   btwNumber: { type: String },
-  bankName: { type: String, default: 'ABN AMRO Bank' },
-  iban: { type: String, default: 'NL91 ABNA 0417 1643 00' },
-  bic: { type: String, default: 'ABNANL2A' },
+  bankName: { type: String, default: '' },
+  iban: { type: String, default: '' },
+  bic: { type: String, default: '' },
   logoUrl: { type: String },
 });
 
