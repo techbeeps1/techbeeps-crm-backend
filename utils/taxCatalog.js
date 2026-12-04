@@ -136,10 +136,31 @@ function resolveTaxCode(input) {
   return 'reverse_charge_0';
 }
 
+function isValidTaxInput(input) {
+  if (input === undefined || input === null || input === '') return true;
+  if (typeof input === 'number') {
+    return Number.isFinite(input) && [0, 9, 21].includes(input);
+  }
+  const clean = String(input).trim().toLowerCase();
+  if (!clean) return true;
+  if (TAX_CATALOG[clean]) return true;
+  for (const item of Object.values(TAX_CATALOG)) {
+    if (item.code.toLowerCase() === clean || String(item.rate) === clean) {
+      return true;
+    }
+  }
+  if (/^\d+(\.\d+)?%?$/.test(clean)) {
+    const parsed = parseFloat(clean.replace('%', ''));
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 100;
+  }
+  return false;
+}
+
 module.exports = {
   TAX_CATALOG,
   getStandardTaxOptions,
   resolveTaxRate,
   resolveTaxLabel,
   resolveTaxCode,
+  isValidTaxInput,
 };

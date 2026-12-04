@@ -203,6 +203,23 @@ server.get("/health", (req, res) => {
   res.status(200).json({ status: "ok", timestamp: new Date() });
 });
 
+// Vercel Cron endpoint for recurring storage billing (CRON_SECRET protected)
+server.get("/api/cron/storage-billing", async (req, res) => {
+  const cronSecret = process.env.CRON_SECRET;
+  const authHeader = req.headers?.authorization || "";
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+    return res.status(401).json({ success: false, message: "Unauthorized cron invocation" });
+  }
+  try {
+    const { processRecurringStorageBilling } = require("./utils/storageBillingScheduler");
+    const result = await processRecurringStorageBilling(new Date());
+    return res.status(200).json(result);
+  } catch (err) {
+    console.error("[Cron Storage Billing Error]:", err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // valuation routes 
 // setting routes (public company details and settings)
 server.use("/api", companyRoutes);

@@ -127,8 +127,51 @@ async function validateWarehouseCapacity(warehouseId, additionalM3, excludeStora
   };
 }
 
+/**
+ * Computes storage unit loading volume & percentageFill on the server,
+ * blocking or requiring explicit confirmation when load exceeds 100% of unit capacity.
+ */
+function computeStorageUnitLoad({ events, totalVolume, unitCapacityM3, confirmOverload = false }) {
+  const cap = Number(unitCapacityM3) || 0;
+  let loadedVolume = 0;
+
+  if (Array.isArray(events) && events.length > 0) {
+    loadedVolume = events.reduce((sum, ev) => {
+      if (!ev || ev.ReleasedOn || ev.status === 'Released') return sum;
+      const v = Number(ev.contents ?? ev.cubicMeter ?? ev.volume ?? 0);
+      return sum + (Number.isFinite(v) && v > 0 ? v : 0);
+    }, 0);
+  } else if (totalVolume !== undefined && totalVolume !== null && totalVolume !== '') {
+    const v = Number(totalVolume);
+    loadedVolume = Number.isFinite(v) && v > 0 ? v : 0;
+  }
+
+  loadedVolume = Math.round(loadedVolume * 100) / 100;
+  const percentageFill = cap > 0 ? Math.round((loadedVolume / cap) * 10000) / 100 : 0;
+
+  if (cap > 0 && percentageFill > 100 && !confirmOverload) {
+    return {
+      valid: false,
+      requiresConfirmation: true,
+      error: 'STORAGE_UNIT_OVER_CAPACITY',
+      loadedVolume,
+      unitCapacityM3: cap,
+      percentageFill,
+      message: `Load (${loadedVolume} m³) exceeds storage unit capacity (${cap} m³ -> ${percentageFill}%). Confirm overload to proceed.`,
+    };
+  }
+
+  return {
+    valid: true,
+    loadedVolume,
+    unitCapacityM3: cap,
+    percentageFill,
+  };
+}
+
 module.exports = {
   calculateWarehouseAllocation,
-  validateWarehouseCapacity
+  validateWarehouseCapacity,
+  computeStorageUnitLoad,
 };
 

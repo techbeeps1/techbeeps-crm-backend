@@ -16,7 +16,7 @@ const jwt = require('jsonwebtoken');
 const AppSettings = require('../models/appSettingModel');
 const SalesGroup = require('../models/salesgroupModel');
 const { renderEmailTemplate } = require('../utils/emailTemplateUtil');
-const { calculateCommercialTotals, roundToCents } = require('../utils/moneyCalculator');
+const { calculateCommercialTotals, roundToCents, validateCommercialPayload } = require('../utils/moneyCalculator');
 const { resolveTaxRate } = require('../utils/taxCatalog');
 const { validateAcceptanceEligibility, executeAcceptance } = require('../utils/quoteAcceptanceEngine');
 const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
@@ -83,6 +83,15 @@ const sanitizeFinancePayload = async (data) => {
 
 exports.finance = async (req, res) => {
   try {
+    const validation = validateCommercialPayload(req.body);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: validation.errors[0],
+        errors: validation.errors,
+      });
+    }
     const sanitizedBody = await sanitizeFinancePayload(req.body);
 
     // EXEC-28: Block direct creation in Accepted status
@@ -261,6 +270,17 @@ exports.updateInvoice = async (req, res) => {
   const updatedData = req.body || {};
 
   const isAcceptingQuote = updatedData.Status && updatedData.Status.toLowerCase() === 'accepted';
+  if (!isAcceptingQuote) {
+    const validation = validateCommercialPayload(updatedData);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: validation.errors[0],
+        errors: validation.errors,
+      });
+    }
+  }
   const allowedPublicFields = ['Status', 'customerSignature', 'acceptedAt', 'method', 'name', 'email', 'comments', 'version'];
   const payloadKeys = Object.keys(updatedData);
   const isPublicAcceptanceOnly = isAcceptingQuote && payloadKeys.every(k => allowedPublicFields.includes(k));
@@ -294,10 +314,10 @@ exports.updateInvoice = async (req, res) => {
   }
 
   // Modifications other than customer quote acceptance require Admin authentication
-  if (!token || token === 'null' || token === 'undefined') {
+  if (!decodedUser) {
     return res.status(401).json({ msg: 'Authentication token required for invoice modification' });
   }
-  if (!decodedUser || decodedUser.role !== 'Admin') {
+  if (decodedUser.role !== 'Admin') {
     return res.status(403).json({ msg: 'Access denied: Staff and Agents cannot edit quotes' });
   }
 
@@ -842,6 +862,7 @@ async function generatePdf(htmlContent, data) {
     generateBtwSpecificationHtml,
     generatePaymentInstructionsHtml,
     generateTotalsBreakdownHtml,
+    sanitizeLegalPdfHtml,
   } = require('../utils/statutoryInvoice');
 
   const taxBreakdownHtml = generateBtwSpecificationHtml(data.invoice?.taxBreakdown?.rates || data.invoice?.taxBreakdown, sym, fmt);
@@ -887,6 +908,11 @@ async function generatePdf(htmlContent, data) {
   if (isNl) {
     populatedHtml = translatePdfHtmlToDutch(populatedHtml);
   }
+  populatedHtml = sanitizeLegalPdfHtml(populatedHtml, {
+    isNl,
+    dueDate: data.invoice?.dueDate || data.invoice?.expire_date || '',
+    serviceDate: data.invoice?.serviceDate || data.invoice?.deliveryDate || '',
+  });
 
   let browser;
 
@@ -968,7 +994,7 @@ async function generatePdf(htmlContent, data) {
   }
 
 }
-async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, content, idempotencyKey, reqEventType }) {
+async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, content, idempotencyKey, reqEventType, cc }) {
   if (!ObjectId.isValid(quoteId)) {
     return { success: false, statusCode: 400, message: 'Invalid Quote ID' };
   }
@@ -1054,6 +1080,7 @@ async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, conten
   const dispatchResult = await dispatchOutboxEmail({
     eventType,
     recipient,
+    cc,
     emailTemplateId,
     context: {
       company,
@@ -1080,7 +1107,7 @@ async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, conten
 exports.dispatchQuotationEmailInternal = dispatchQuotationEmailInternal;
 
 exports.createInvoicePDF = async (req, res) => {
-  const { Id, emailTemplateId, content, eventType: reqEventType } = req.body;
+  const { Id, emailTemplateId, content, eventType: reqEventType, cc, additionalEmails } = req.body;
   if (!ObjectId.isValid(Id)) {
     return res.status(400).send('Invalid Invoice ID');
   }
@@ -1092,6 +1119,7 @@ exports.createInvoicePDF = async (req, res) => {
       content,
       idempotencyKey,
       reqEventType,
+      cc: cc || additionalEmails,
     });
 
     if (!dispatchResult.success && dispatchResult.blocked) {

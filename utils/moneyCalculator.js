@@ -10,7 +10,66 @@
  * 5. Proportional discount allocation across tax tiers.
  */
 
-const { resolveTaxRate, resolveTaxCode } = require('./taxCatalog');
+const { resolveTaxRate, resolveTaxCode, isValidTaxInput } = require('./taxCatalog');
+
+function isFiniteNonNegative(val) {
+  if (val === undefined || val === null || val === '') return true;
+  if (typeof val === 'boolean') return false;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0;
+}
+
+/**
+ * Validates commercial calculation inputs (Task 75 [B13]).
+ * Rejects text quantities/prices, Infinity/NaN, negative numbers, 0 movers, and invalid tax text.
+ */
+function validateCommercialPayload(payload = {}) {
+  const errors = [];
+  if (!payload || typeof payload !== 'object') {
+    return { valid: true, errors: [] };
+  }
+
+  if (payload.discount !== undefined && payload.discount !== null && payload.discount !== '') {
+    const disc = Number(payload.discount);
+    if (!Number.isFinite(disc) || disc < 0 || disc > 100) {
+      errors.push('Discount must be a finite number between 0 and 100.');
+    }
+  }
+
+  const moverCandidates = [
+    payload.movers,
+    payload.crewCount,
+    payload.numberOfMovers,
+    payload.relocation?.numberOfMovers,
+    payload.pricingJob?.movers,
+  ];
+  for (const mv of moverCandidates) {
+    if (mv !== undefined && mv !== null && mv !== '') {
+      const mNum = Number(mv);
+      if (!Number.isFinite(mNum) || mNum < 1) {
+        errors.push('Number of movers must be a finite number of at least 1.');
+      }
+    }
+  }
+
+  if (Array.isArray(payload.items)) {
+    payload.items.forEach((rawItem, idx) => {
+      const item = rawItem || {};
+      const row = idx + 1;
+      if (!isFiniteNonNegative(item.quantity)) {
+        errors.push(`Line ${row}: quantity "${item.quantity}" must be a valid non-negative finite number.`);
+      }
+      if (!isFiniteNonNegative(item.price)) {
+        errors.push(`Line ${row}: price "${item.price}" must be a valid non-negative finite number.`);
+      }
+      if (item.btw !== undefined && item.btw !== null && item.btw !== '' && !isValidTaxInput(item.btw)) {
+        errors.push(`Line ${row}: tax "${item.btw}" is invalid. Use 21%, 9%, or 0% (or standard tax codes).`);
+      }
+    });
+  }
+
+  return { valid: errors.length === 0, errors };
+}
 
 function roundToCents(amount) {
   if (typeof amount !== 'number' || isNaN(amount)) return 0;
@@ -131,4 +190,5 @@ module.exports = {
   roundToCents,
   parseRate,
   calculateCommercialTotals,
+  validateCommercialPayload,
 };

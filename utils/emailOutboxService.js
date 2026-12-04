@@ -23,6 +23,12 @@ function getDutchFallbackTemplateHtml(eventType) {
     case 'MOVE_SCHEDULED':
     case 'MOVE_RESCHEDULED':
       return `<p>Beste {{customer.firstName}},</p><p>Uw verhuisopdracht <strong>#{{job.jobNumber}}</strong> is ingepland op <strong>{{appointment.date}}</strong> om <strong>{{appointment.time}}</strong>.</p><p>Vertrekadres: {{job.pickupAddress}}<br/>Bestemmingsadres: {{job.deliveryAddress}}</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'INVOICE_ISSUED':
+      return `<p>Beste {{customer.firstName}},</p><p>Bijgevoegd vindt u factuur <strong>#{{invoice.index}}</strong> d.d. <strong>{{invoice.date}}</strong> (vervaldatum: <strong>{{invoice.dueDate}}</strong>).</p><p>Het openstaande bedrag bedraagt <strong>{{currencySymbol}} {{invoice.balanceDue}}</strong>. Gelieve dit bedrag voor de vervaldatum over te maken onder vermelding van het factuurnummer.</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'INVOICE_REMINDER':
+      return `<p>Beste {{customer.firstName}},</p><p>Graag herinneren wij u aan factuur <strong>#{{invoice.index}}</strong> d.d. <strong>{{invoice.date}}</strong> (vervaldatum: <strong>{{invoice.dueDate}}</strong>) met een openstaand saldo van <strong>{{currencySymbol}} {{invoice.balanceDue}}</strong>.</p><p>Mocht uw betaling reeds onderweg zijn, dan kunt u deze herinnering als niet verzonden beschouwen.</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'PAYMENT_RECEIVED':
+      return `<p>Beste {{customer.firstName}},</p><p>Hartelijk dank! Wij hebben uw betaling voor factuur <strong>#{{invoice.index}}</strong> ontvangen.</p><p>Reeds betaald: <strong>{{currencySymbol}} {{invoice.totalPaid}}</strong> &bull; Openstaand saldo: <strong>{{currencySymbol}} {{invoice.balanceDue}}</strong>.</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
     default:
       return null;
   }
@@ -404,6 +410,7 @@ async function dispatchOutboxEmail(options = {}) {
   const {
     eventType,
     recipient: rawRecipient,
+    cc: rawCc = null,
     subject: customSubject,
     emailTemplateId = null,
     context = {},
@@ -411,6 +418,10 @@ async function dispatchOutboxEmail(options = {}) {
     idempotencyKey = null,
     forceSink = false,
   } = options;
+
+  const ccList = (Array.isArray(rawCc) ? rawCc : String(rawCc || '').split(/[,;]/))
+    .map(e => String(e || '').trim())
+    .filter(e => e && isValidEmail(e));
 
   let recipient = (rawRecipient || context.recipient || context.customer?.email || context.extraData?.email || '').trim();
 
@@ -537,7 +548,7 @@ async function dispatchOutboxEmail(options = {}) {
   const isNl = isDutchCustomer(context.customer);
   const template = await resolveTemplateForEvent(eventType, emailTemplateId, appSettings);
   const isTemplateExplicitlyDutch = template?.name && /\b(nl|dutch|nederlands)\b/i.test(template.name);
-  const dutchFallbackHtml = (isNl && !isTemplateExplicitlyDutch && !emailTemplateId) ? getDutchFallbackTemplateHtml(eventType) : null;
+  const dutchFallbackHtml = (isNl && !isTemplateExplicitlyDutch) ? getDutchFallbackTemplateHtml(eventType) : null;
   const templateHtml = dutchFallbackHtml || template?.htmlContent || `<p>${isNl ? 'Beste' : 'Dear'} {{customer.firstName}},</p><p>${isNl ? 'Bericht betreffende' : 'Notice regarding'} ${eventType}.</p>`;
   const templateName = dutchFallbackHtml ? `Dutch (${eventType})` : (template?.name || 'Default Template');
 
@@ -658,6 +669,7 @@ async function dispatchOutboxEmail(options = {}) {
     reconciledBalance: balanceRecord,
     variablesSnapshot: {
       recipient,
+      cc: ccList,
       subject: finalSubject,
       balanceDue: reconciledInvoice?.balanceDue,
       totalPaid: reconciledInvoice?.totalPaid,
@@ -695,6 +707,7 @@ async function dispatchOutboxEmail(options = {}) {
       from: fromHeader,
       replyTo: replyToAddress,
       to: recipient,
+      ...(ccList.length > 0 ? { cc: ccList } : {}),
       recipient: recipient,
       subject: finalSubject,
       html: renderedHtml,
@@ -721,6 +734,7 @@ async function dispatchOutboxEmail(options = {}) {
         from: fromHeader,
         replyTo: replyToAddress,
         to: recipient,
+        ...(ccList.length > 0 ? { cc: ccList } : {}),
         subject: finalSubject,
         html: renderedHtml,
         attachments: attachments.map(a => ({

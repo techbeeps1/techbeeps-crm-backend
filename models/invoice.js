@@ -31,6 +31,27 @@ const invoiceSchema = new mongoose.Schema({
     type: Schema.Types.ObjectId,
     ref: 'jobSchedule',
   },
+  invoiceMoment: {
+    type: String,
+    trim: true,
+  },
+  invoiceSharePercent: {
+    type: Number,
+    default: null,
+  },
+  invoiceFixedAmount: {
+    type: Number,
+    default: null,
+  },
+  storageUnit: {
+    type: Schema.Types.ObjectId,
+    ref: 'Storage',
+    default: null,
+  },
+  storagePeriodKey: {
+    type: String,
+    default: null,
+  },
   btw: { type: String },
   jobinput: { type: dynamicSchema, default: {} },
   reference: { type: String },
@@ -106,6 +127,16 @@ const invoiceSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 invoiceSchema.index({ index: 1 }, { unique: true, sparse: true });
+invoiceSchema.index(
+  { storageUnit: 1, storagePeriodKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      storageUnit: { $type: 'objectId' },
+      storagePeriodKey: { $type: 'string' },
+    },
+  }
+);
 
 
 
@@ -134,6 +165,15 @@ invoiceSchema.pre('save', async function () {
     this.tokenExpiresAt = expiry;
   }
 
+  // B9: Never consume a sequential invoice number while in Draft status
+  const normalizedStatus = String(this.Status || 'Draft').trim().toLowerCase();
+  if (normalizedStatus === 'draft') {
+    if (!this.index || String(this.index).trim() === '') {
+      this.index = undefined;
+    }
+    return;
+  }
+
   const { isStagingEnvironment, getNextInvoiceIndex } = require('../utils/sequenceGenerator');
   const isStaging = isStagingEnvironment();
   const prefix = isStaging ? 'TEST-INV-' : '';
@@ -143,6 +183,8 @@ invoiceSchema.pre('save', async function () {
   if (this.index && typeof this.index === 'string' && this.index.trim() !== '') {
     if (isStaging && !this.index.startsWith('TEST-')) {
       this.index = `${prefix}${this.index}`;
+    } else if (!isStaging && this.index.startsWith('TEST-')) {
+      this.index = this.index.replace(/^TEST-(?:INV-)?/i, '');
     }
     return;
   }

@@ -1,6 +1,7 @@
 const Storage = require('../models/Resources/storageModel');
 const Invoice = require('../models/invoice');
 const mongoose = require('mongoose');
+const { calculateCommercialTotals, roundToCents } = require('./moneyCalculator');
 
 /**
  * Returns formatted month label: e.g. "2026-11" -> "November 2026"
@@ -39,40 +40,57 @@ function generateMonthlyPeriodKeys(startDate, endDate) {
 }
 
 /**
- * Computes billing line amounts for a storage unit
+ * Computes billing line amounts for a storage unit (with mid-month pro-rata on start month)
  */
-function computeStoragePeriodAmount(storage) {
+function computeStoragePeriodAmount(storage, periodKey = null) {
   const basePrice = Number(storage.price) || 0;
   const isPerVolume = Boolean(storage.invoicePerVolume);
   const volume = Number(storage.totalVolume) || Number(storage.cubicMeter) || 1;
-  const effectiveBase = isPerVolume ? Math.round(basePrice * volume * 100) / 100 : basePrice;
 
-  const vatRate = storage.vatPercentage !== null && storage.vatPercentage !== undefined 
-    ? Number(storage.vatPercentage) 
-    : 21;
-
-  let subtotal = 0;
-  let vatAmount = 0;
-  let total = 0;
-
-  if (storage.includingVat === 'Including VAT') {
-    total = effectiveBase;
-    subtotal = Math.round((total / (1 + vatRate / 100)) * 100) / 100;
-    vatAmount = Math.round((total - subtotal) * 100) / 100;
-  } else {
-    subtotal = effectiveBase;
-    vatAmount = Math.round(subtotal * (vatRate / 100) * 100) / 100;
-    total = Math.round((subtotal + vatAmount) * 100) / 100;
+  // Pro-rata support if invoicingStartDate starts mid-month on this periodKey
+  let prorationFactor = 1;
+  let prorationNote = '';
+  if (periodKey && storage.invoicingStartDate) {
+    const startDt = new Date(storage.invoicingStartDate);
+    if (!isNaN(startDt.getTime())) {
+      const startKey = `${startDt.getFullYear()}-${String(startDt.getMonth() + 1).padStart(2, '0')}`;
+      const startDay = startDt.getDate();
+      if (startKey === periodKey && startDay > 1) {
+        const daysInMonth = new Date(startDt.getFullYear(), startDt.getMonth() + 1, 0).getDate();
+        const billableDays = Math.max(1, daysInMonth - startDay + 1);
+        prorationFactor = billableDays / daysInMonth;
+        prorationNote = ` (Pro-rata: ${billableDays}/${daysInMonth} days)`;
+      }
+    }
   }
 
+  const unitPriceProrated = roundToCents(basePrice * prorationFactor);
+  const vatRate = storage.vatPercentage !== null && storage.vatPercentage !== undefined
+    ? Number(storage.vatPercentage)
+    : 21;
+  const vatMode = storage.includingVat === 'Including VAT' ? 'inclusive' : 'exclusive';
+  const qty = isPerVolume ? volume : 1;
+
+  const calc = calculateCommercialTotals({
+    items: [{ quantity: qty, price: unitPriceProrated, btw: String(vatRate), enabled: true }],
+    vat: vatMode,
+    discount: 0,
+  });
+
   return {
-    unitPrice: basePrice,
-    quantity: isPerVolume ? volume : 1,
+    unitPrice: unitPriceProrated,
+    quantity: qty,
     isPerVolume,
-    subtotal,
+    vatMode,
+    prorationFactor,
+    prorationNote,
+    subtotal: calc.subTotal,
     vatRate,
-    vatAmount,
-    total
+    vatAmount: calc.totalVat,
+    total: calc.total,
+    net: calc.net,
+    btwString: calc.btw,
+    calcItems: calc.items,
   };
 }
 
@@ -110,8 +128,8 @@ async function findPendingStorageBillings(asOfDate = new Date(), filterStorageId
     const unbilledKeys = allEligibleKeys.filter(k => !billedPeriods.includes(k));
 
     if (unbilledKeys.length > 0) {
-      const financialDetails = computeStoragePeriodAmount(st);
       for (const pKey of unbilledKeys) {
+        const financialDetails = computeStoragePeriodAmount(st, pKey);
         pendingList.push({
           storageId: st._id,
           storageCode: st.storageCode,
@@ -183,16 +201,33 @@ async function processRecurringStorageBilling(asOfDate = new Date(), targetStora
         continue; // Idempotency guard against race conditions
       }
 
+      const existingInv = await Invoice.findOne({
+        storageUnit: item.storageId,
+        storagePeriodKey: item.periodKey,
+      }).lean();
+      if (existingInv) {
+        newlyBilledKeys.push(item.periodKey);
+        continue;
+      }
+
       const invData = {
         Type: 'invoice',
         customer: item.customerId,
         job: item.storedForProject || null,
+        storageUnit: item.storageId,
+        storagePeriodKey: item.periodKey,
         reference: item.invoiceReference,
         Status: 'Draft',
         year: parseInt(item.periodKey.split('-')[0], 10),
+        vat: item.financials.vatMode || 'exclusive',
+        subTotal: item.financials.subtotal,
+        discount: 0,
+        discountedPrice: 0,
+        btw: item.financials.btwString || String(item.financials.vatAmount),
+        total: item.financials.total,
         items: [
           {
-            description: `Storage Rental - Unit ${item.storageCode} (${item.periodLabel})`,
+            description: `Storage Rental - Unit ${item.storageCode} (${item.periodLabel})${item.financials.prorationNote || ''}`,
             quantity: item.financials.quantity,
             price: item.financials.unitPrice,
             btw: String(item.financials.vatRate)
@@ -201,7 +236,7 @@ async function processRecurringStorageBilling(asOfDate = new Date(), targetStora
         paid: 0,
         credited: 0,
         balanceDue: item.financials.total,
-        note: `Recurring monthly billing for ${item.periodLabel}`
+        note: `Recurring monthly billing for ${item.periodLabel}${item.financials.prorationNote || ''}`
       };
 
       const createdInvoice = new Invoice(invData);

@@ -10,9 +10,11 @@ exports.getDashboardKpis = async (req, res) => {
     const userRole = req.user?.role || 'Staff';
 
     // 1. Financials (Available to Admin and Management)
-    const invoices = await Invoice.find().select('total paid subTotal Status payment createdAt');
+    // Credit notes reduce open balanceDue, but are NEVER counted as money received (totalPaid).
+    const invoices = await Invoice.find().select('total paid credited balanceDue subTotal Status payment createdAt');
     let totalInvoiced = 0;
     let totalPaid = 0;
+    let totalCredited = 0;
     let totalOutstanding = 0;
     let paidCount = 0;
     let pendingCount = 0;
@@ -20,13 +22,17 @@ exports.getDashboardKpis = async (req, res) => {
     for (const inv of invoices) {
       const t = Number(inv.total) || 0;
       const p = Number(inv.paid) || 0;
-      const bal = Math.max(0, t - p);
+      const c = Number(inv.credited) || 0;
+      const bal = (inv.balanceDue !== undefined && !isNaN(Number(inv.balanceDue)))
+        ? Math.max(0, Number(inv.balanceDue))
+        : Math.max(0, t - p - c);
 
       totalInvoiced += t;
       totalPaid += p;
+      totalCredited += c;
       totalOutstanding += bal;
 
-      if (p >= t && t > 0) {
+      if (bal <= 0.005 && t > 0) {
         paidCount++;
       } else {
         pendingCount++;
@@ -68,6 +74,7 @@ exports.getDashboardKpis = async (req, res) => {
       financials: {
         totalInvoiced: Number(totalInvoiced.toFixed(2)),
         totalPaid: Number(totalPaid.toFixed(2)),
+        totalCredited: Number(totalCredited.toFixed(2)),
         totalOutstanding: Number(totalOutstanding.toFixed(2)),
         collectionRatePercentage: totalInvoiced > 0 ? Number(((totalPaid / totalInvoiced) * 100).toFixed(1)) : 0,
         totalInvoicesCount: invoices.length,

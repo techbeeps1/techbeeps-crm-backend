@@ -212,6 +212,36 @@ function generateTotalsBreakdownHtml(invoice = {}, sym = '€', fmtFn, locale = 
   `;
 }
 
+function sanitizeLegalPdfHtml(html, { isNl = false, dueDate = '', serviceDate = '' } = {}) {
+  if (!html || typeof html !== 'string') return html;
+  let out = html;
+
+  // 1. Remove "Upon Receipt" / misleading immediate-payment placeholder
+  const termReplacement = dueDate
+    ? (isNl ? `Binnen 14 dagen (uiterlijk ${dueDate})` : `Net 14 days (Due ${dueDate})`)
+    : (isNl ? 'Binnen 14 dagen' : 'Net 14 days');
+  out = out.replace(/\bUpon Receipt\b/gi, termReplacement);
+
+  // 2. Remove duplicate Tax/VAT wording
+  out = out.replace(/Tax\s*\/\s*VAT\s*\(BTW\)/gi, 'BTW');
+  out = out.replace(/Tax\s*\/\s*VAT/gi, 'BTW');
+  out = out.replace(/BTW\s*\(Tax\)/gi, 'BTW');
+
+  // 3. Inject Service Date / Leveringsdatum in Document Reference if missing
+  if (serviceDate && !/Service Date|Leveringsdatum|Uitvoerdatum/i.test(out)) {
+    const label = isNl ? 'Leveringsdatum:' : 'Service Date:';
+    const serviceLine = `<div style="margin-top:2px;"><strong>${label}</strong> ${serviceDate}</div>`;
+    if (/(Issue Date:|Factuurdatum:|Offertedatum:)[^\n<]*<\/[^>]+>/i.test(out)) {
+      out = out.replace(
+        /((?:Issue Date:|Factuurdatum:|Offertedatum:)[^\n<]*<\/[^>]+>)/i,
+        `$1${serviceLine}`
+      );
+    }
+  }
+
+  return out;
+}
+
 module.exports = {
   APPROVED_COMPANY_DETAILS,
   formatDutchDate,
@@ -220,4 +250,5 @@ module.exports = {
   generateBtwSpecificationHtml,
   generatePaymentInstructionsHtml,
   generateTotalsBreakdownHtml,
+  sanitizeLegalPdfHtml,
 };

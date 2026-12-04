@@ -5,7 +5,7 @@ const EmailTemplate = require('../../models/reporting');
 const financial = require('../../models/documentTemplateModel');
 const AppSettings = require('../../models/appSettingModel');
 const { renderEmailTemplate } = require('../../utils/emailTemplateUtil');
-const { validateWarehouseCapacity, calculateWarehouseAllocation } = require('../../utils/storageCapacityEngine');
+const { validateWarehouseCapacity, calculateWarehouseAllocation, computeStorageUnitLoad } = require('../../utils/storageCapacityEngine');
 const { findPendingStorageBillings, processRecurringStorageBilling } = require('../../utils/storageBillingScheduler');
 
 const nodemailer = require('nodemailer');
@@ -233,6 +233,20 @@ exports.updateStorage = async (req, res) => {
             );
         }
 
+        if (Array.isArray(filteredBody.events) || filteredBody.totalVolume !== undefined) {
+            const loadCheck = computeStorageUnitLoad({
+                events: Array.isArray(filteredBody.events) ? filteredBody.events : existing.events,
+                totalVolume: filteredBody.totalVolume !== undefined ? filteredBody.totalVolume : existing.totalVolume,
+                unitCapacityM3: existing.cubicMeter,
+                confirmOverload: Boolean(req.body.confirmOverload),
+            });
+            if (!loadCheck.valid) {
+                return res.status(409).json(loadCheck);
+            }
+            filteredBody.totalVolume = loadCheck.loadedVolume;
+            filteredBody.percentageFill = loadCheck.percentageFill;
+        }
+
         const updatedStorage = await Storage.findByIdAndUpdate(
             id,
             filteredBody,
@@ -293,24 +307,34 @@ exports.loadingUnloading = async (req, res) => {
             });
         }
 
-        if (Array.isArray(events)) {
-            storage.events = events.map(event => ({
+        const nextEvents = Array.isArray(events)
+            ? events.map(event => ({
                 ...event,
                 storageLocation: event.storageLocation || null,
                 loadedByEmployee: event.loadedByEmployee || null,
                 ReleasedByEmployee: event.ReleasedByEmployee || null,
                 loadedOn: event.loadedOn || null,
                 ReleasedOn: event.ReleasedOn || null
-            }));
+            }))
+            : storage.events;
+
+        const loadCheck = computeStorageUnitLoad({
+            events: nextEvents,
+            totalVolume: totalVolume !== undefined ? totalVolume : storage.totalVolume,
+            unitCapacityM3: storage.cubicMeter,
+            confirmOverload: Boolean(req.body.confirmOverload),
+        });
+        if (!loadCheck.valid) {
+            return res.status(409).json(loadCheck);
         }
-        if (percentageFill !== undefined) {
-            storage.percentageFill = percentageFill;
+
+        if (Array.isArray(events)) {
+            storage.events = nextEvents;
         }
+        storage.totalVolume = loadCheck.loadedVolume;
+        storage.percentageFill = loadCheck.percentageFill;
         if (notes !== undefined) {
             storage.notes = notes;
-        }
-        if (totalVolume !== undefined) {
-            storage.totalVolume = totalVolume;
         }
         await storage.save();
         res.status(200).json({

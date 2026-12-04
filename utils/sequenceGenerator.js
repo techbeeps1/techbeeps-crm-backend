@@ -11,7 +11,11 @@ const mongoose = require('mongoose');
  * 3. If IS_STAGING is 'true' -> true.
  */
 function isStagingEnvironment() {
-  if (process.env.IS_PRODUCTION === 'true' || process.env.IS_STAGING === 'false') {
+  if (
+    process.env.IS_PRODUCTION === 'true' ||
+    process.env.IS_STAGING === 'false' ||
+    process.env.VERCEL_ENV === 'production'
+  ) {
     return false;
   }
   return (

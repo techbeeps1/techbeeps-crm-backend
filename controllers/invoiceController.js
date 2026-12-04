@@ -18,11 +18,11 @@ const Email = require('../models/Email/email');
 const AppSettings = require('../models/appSettingModel');
 const SalesGroup = require('../models/salesgroupModel');
 const { renderEmailTemplate } = require('../utils/emailTemplateUtil');
-const { calculateCommercialTotals, roundToCents } = require('../utils/moneyCalculator');
+const { calculateCommercialTotals, roundToCents, validateCommercialPayload } = require('../utils/moneyCalculator');
 const { resolveTaxRate } = require('../utils/taxCatalog');
 const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
 
-const sanitizeInvoicePayload = async (data) => {
+const sanitizeInvoicePayload = async (data, existingInvoice = null) => {
   if (!data) return data;
   const payload = { ...data };
 
@@ -143,19 +143,38 @@ const sanitizeInvoicePayload = async (data) => {
   }
 
   if (!payload.financialTemplate) {
-    try {
-      const defTpl = await DocumentTemplate.findOne({
-        $or: [
-          { type: 'invoice' },
-          { name: /standard moving invoice/i },
-          { name: /invoice/i }
-        ]
-      });
-      if (defTpl) {
-        payload.financialTemplate = defTpl._id;
+    if (existingInvoice && existingInvoice.financialTemplate) {
+      payload.financialTemplate = existingInvoice.financialTemplate;
+    } else {
+      try {
+        const defTpl = await DocumentTemplate.findOne({
+          $or: [
+            { type: 'invoice' },
+            { name: /standard moving invoice/i },
+            { name: /invoice/i }
+          ]
+        });
+        if (defTpl) {
+          payload.financialTemplate = defTpl._id;
+        }
+      } catch (tErr) {
+        console.warn('Template auto-assign warning:', tErr);
       }
-    } catch (tErr) {
-      console.warn('Template auto-assign warning:', tErr);
+    }
+  }
+
+  // B9: Allocate sequential invoice number only when leaving Draft status
+  const { isStagingEnvironment, getNextInvoiceIndex } = require('../utils/sequenceGenerator');
+  const isStaging = isStagingEnvironment();
+  const targetStatus = String(payload.Status ?? existingInvoice?.Status ?? 'Draft').trim().toLowerCase();
+  if (targetStatus === 'draft') {
+    delete payload.index;
+  } else {
+    const currentIndex = payload.index || existingInvoice?.index;
+    if (!currentIndex || String(currentIndex).trim() === '') {
+      payload.index = await getNextInvoiceIndex(payload.Type || existingInvoice?.Type || 'invoice', isStaging);
+    } else if (!isStaging && /^TEST-/i.test(String(currentIndex))) {
+      payload.index = await getNextInvoiceIndex(payload.Type || existingInvoice?.Type || 'invoice', false);
     }
   }
 
@@ -164,7 +183,43 @@ const sanitizeInvoicePayload = async (data) => {
 
 exports.invoice = async (req, res) => {
   try {
+    const validation = validateCommercialPayload(req.body);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: validation.errors[0],
+        errors: validation.errors,
+      });
+    }
     const sanitizedBody = await sanitizeInvoicePayload(req.body);
+
+    // X-05: Prevent duplicate invoicing of the same job invoice moment
+    const rawMoment = String(req.body.invoiceMoment || req.body.type || '').trim();
+    if (rawMoment) {
+      sanitizedBody.invoiceMoment = rawMoment;
+    }
+    if (req.body.invoiceSharePercent !== undefined && req.body.invoiceSharePercent !== null && req.body.invoiceSharePercent !== '') {
+      sanitizedBody.invoiceSharePercent = Number(req.body.invoiceSharePercent);
+    }
+    if (req.body.invoiceFixedAmount !== undefined && req.body.invoiceFixedAmount !== null && req.body.invoiceFixedAmount !== '') {
+      sanitizedBody.invoiceFixedAmount = Number(req.body.invoiceFixedAmount);
+    }
+    if (sanitizedBody.job && rawMoment) {
+      const existingMomentInv = await Invoice.findOne({
+        job: sanitizedBody.job,
+        invoiceMoment: rawMoment,
+        Status: { $nin: ['Cancelled', 'Credited', 'Void'] },
+      }).lean();
+      if (existingMomentInv) {
+        return res.status(409).json({
+          success: false,
+          error: 'DUPLICATE_INVOICE_MOMENT',
+          message: `Invoice moment "${rawMoment}" has already been invoiced for this job (#${existingMomentInv.index || 'Draft'}).`,
+          existingInvoiceId: existingMomentInv._id,
+        });
+      }
+    }
 
     // 1. EXEC-21 Idempotency Key Guard
     const idempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey;
@@ -216,6 +271,33 @@ exports.invoice = async (req, res) => {
       console.warn('[SequenceCollision] Retrying atomic index allocation after E11000');
       try {
         const sanitizedBody = await sanitizeInvoicePayload(req.body);
+
+    // X-05: Prevent duplicate invoicing of the same job invoice moment
+    const rawMoment = String(req.body.invoiceMoment || req.body.type || '').trim();
+    if (rawMoment) {
+      sanitizedBody.invoiceMoment = rawMoment;
+    }
+    if (req.body.invoiceSharePercent !== undefined && req.body.invoiceSharePercent !== null && req.body.invoiceSharePercent !== '') {
+      sanitizedBody.invoiceSharePercent = Number(req.body.invoiceSharePercent);
+    }
+    if (req.body.invoiceFixedAmount !== undefined && req.body.invoiceFixedAmount !== null && req.body.invoiceFixedAmount !== '') {
+      sanitizedBody.invoiceFixedAmount = Number(req.body.invoiceFixedAmount);
+    }
+    if (sanitizedBody.job && rawMoment) {
+      const existingMomentInv = await Invoice.findOne({
+        job: sanitizedBody.job,
+        invoiceMoment: rawMoment,
+        Status: { $nin: ['Cancelled', 'Credited', 'Void'] },
+      }).lean();
+      if (existingMomentInv) {
+        return res.status(409).json({
+          success: false,
+          error: 'DUPLICATE_INVOICE_MOMENT',
+          message: `Invoice moment "${rawMoment}" has already been invoiced for this job (#${existingMomentInv.index || 'Draft'}).`,
+          existingInvoiceId: existingMomentInv._id,
+        });
+      }
+    }
         sanitizedBody.index = undefined;
         const retryInvoice = new Invoice(sanitizedBody);
         const savedRetry = await retryInvoice.save();
@@ -238,6 +320,15 @@ exports.invoice = async (req, res) => {
 exports.updateInvoice = async (req, res) => {
   const { id } = req.params; // Get the invoice ID from request parameters
   try {
+    const validation = validateCommercialPayload(req.body);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: validation.errors[0],
+        errors: validation.errors,
+      });
+    }
     const existingInvoice = await Invoice.findById(id);
     if (!existingInvoice) {
       return res.status(404).json({
@@ -263,7 +354,7 @@ exports.updateInvoice = async (req, res) => {
       req.body.dueDate = req.body.expire_date;
     }
 
-    const sanitizedData = await sanitizeInvoicePayload(req.body);
+    const sanitizedData = await sanitizeInvoicePayload(req.body, existingInvoice);
     const updatedInvoice = await Invoice.findByIdAndUpdate(id, sanitizedData, {
       new: true, // Return the updated document
     });
@@ -462,22 +553,12 @@ exports.DownloadInvoicePDF = async (req, res) => {
       formatCustomerAddress,
       computeStatutoryTaxBreakdown,
     } = require('../utils/statutoryInvoice');
+    const { normalizeCompany } = require('../utils/emailTemplateUtil');
 
     // IMMUTABLE SNAPSHOT PRESERVATION:
     // If invoice has companySnapshot, strictly use it so subsequent company settings changes never alter already issued document!
     const companySource = invoice.companySnapshot || await CompanyDetails.findOne() || APPROVED_COMPANY_DETAILS;
-    const company = {
-      ...APPROVED_COMPANY_DETAILS,
-      ...(companySource.toObject ? companySource.toObject() : companySource),
-    };
-    company.kvkNumber = company.kvkNumber || company.companyRegNumber || APPROVED_COMPANY_DETAILS.kvkNumber;
-    company.companyRegNumber = company.kvkNumber;
-    company.btwNumber = company.btwNumber || company.companyVatNumber || company.companyTaxNumber || APPROVED_COMPANY_DETAILS.btwNumber;
-    company.companyVatNumber = company.btwNumber;
-    company.companyTaxNumber = company.btwNumber;
-    company.bankName = company.bankName || APPROVED_COMPANY_DETAILS.bankName;
-    company.iban = company.iban || APPROVED_COMPANY_DETAILS.iban;
-    company.bic = company.bic || APPROVED_COMPANY_DETAILS.bic;
+    const company = normalizeCompany(companySource);
 
     const rawCustomer = invoice.customerSnapshot || invoice.customer || {};
     const customerObj = rawCustomer.toObject ? rawCustomer.toObject() : { ...rawCustomer };
@@ -512,7 +593,8 @@ exports.DownloadInvoicePDF = async (req, res) => {
       dueDate: formattedDueDate,
       expire_date: formattedDueDate,
       dueDateFormatted: formattedDueDate,
-      deliveryDate: formatDutchDate(invoice.deliveryDate || invoice.date || invoice.createdAt || new Date()),
+      deliveryDate: formatDutchDate(invoice.deliveryDate || invoice.serviceDate || invoice.date || invoice.createdAt || new Date()),
+      serviceDate: formatDutchDate(invoice.deliveryDate || invoice.serviceDate || invoice.date || invoice.createdAt || new Date()),
       taxBreakdown,
     };
 
@@ -576,6 +658,23 @@ const resolveChromePath = () => {
 };
 
 async function generatePdf(htmlContent, data) {
+  const { isDutchCustomer } = require('../utils/dutchLocaleUtil');
+  const { normalizeCompany } = require('../utils/emailTemplateUtil');
+  const fs = require('fs');
+  const path = require('path');
+  const isNl = isDutchCustomer(data?.customer);
+
+  const normalizedCompany = normalizeCompany(data?.company);
+  if (normalizedCompany.logoUrl && normalizedCompany.logoUrl.startsWith('/uploads/')) {
+    const localLogoPath = path.join(__dirname, '..', normalizedCompany.logoUrl);
+    if (fs.existsSync(localLogoPath)) {
+      const ext = path.extname(localLogoPath).toLowerCase().replace('.', '') || 'png';
+      const mime = ext === 'jpg' ? 'jpeg' : ext;
+      normalizedCompany.logoUrl = `data:image/${mime};base64,${fs.readFileSync(localLogoPath).toString('base64')}`;
+    }
+  }
+  data = { ...data, company: normalizedCompany, logoUrl: normalizedCompany.logoUrl };
+
   const sym = data.currencySymbol || '€';
   const pos = data.currencyPosition || 'before';
   const dec = data.currencyDecimals !== undefined ? data.currencyDecimals : 2;
@@ -584,21 +683,23 @@ async function generatePdf(htmlContent, data) {
     return pos === 'after' ? `${val} ${sym}` : `${sym} ${val}`;
   };
 
-  const { generateBtwSpecificationHtml, generatePaymentInstructionsHtml, generateTotalsBreakdownHtml } = require('../utils/statutoryInvoice');
+  const { generateBtwSpecificationHtml, generatePaymentInstructionsHtml, generateTotalsBreakdownHtml, sanitizeLegalPdfHtml } = require('../utils/statutoryInvoice');
 
   const rows = (data.invoice?.items || []).map((item, idx) => {
+    const isEnabled = item.enabled !== false && item.enabled !== 'false';
     const rawQty = item.quantity;
     const qty = (rawQty !== undefined && rawQty !== null && rawQty !== '') ? Number(rawQty) : 0;
+    const displayQty = Number.isFinite(qty) ? (Number.isInteger(qty) ? qty : Number(qty.toFixed(2))) : 0;
     const rawPrice = item.price;
     const price = (rawPrice !== undefined && rawPrice !== null && rawPrice !== '') ? Number(rawPrice) : 0;
-    const lineTotal = roundToCents(qty * price);
+    const lineTotal = isEnabled ? roundToCents(qty * price) : 0;
     const btwRate = resolveTaxRate ? resolveTaxRate(item.btw) : (Number(item.btw) || 0);
     const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-    const desc = item.description || (item.salesgroup && item.salesgroup.name) || 'Moving Service';
+    const desc = item.description || (item.salesgroup && item.salesgroup.name) || (isNl ? 'Verhuisservice' : 'Moving Service');
     return `
-    <tr style="border-bottom: 1px solid #e2e8f0; background-color: ${bg};">
+    <tr style="border-bottom: 1px solid #e2e8f0; background-color: ${bg};${isEnabled ? '' : ' opacity: 0.55; text-decoration: line-through;'}">
       <td style="padding: 10px 12px; color: #1e293b; font-weight: 500; font-size: 13px;">${desc}</td>
-      <td style="padding: 10px 10px; text-align: center; color: #475569; font-size: 13px;">${qty}</td>
+      <td style="padding: 10px 10px; text-align: center; color: #475569; font-size: 13px;">${displayQty}</td>
       <td style="padding: 10px 12px; text-align: right; color: #475569; font-size: 13px;">${fmt(price)}</td>
       <td style="padding: 10px 12px; text-align: right; font-weight: 700; color: #0f172a; font-size: 13px;">${fmt(lineTotal)}</td>
       <td style="padding: 10px 12px; text-align: right; color: #64748b; font-size: 13px;">${btwRate}%</td>
@@ -610,15 +711,15 @@ async function generatePdf(htmlContent, data) {
     <table style="width: 100%; border-collapse: collapse; margin: 18px 0; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden;">
       <thead>
         <tr style="background-color: #f1f5f9; border-bottom: 2px solid #3c50e0; color: #0f172a; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">
-          <th style="padding: 10px 12px; text-align: left; font-weight: 700; width: 45%;">Description</th>
-          <th style="padding: 10px 10px; text-align: center; font-weight: 700; width: 12%;">Qty</th>
-          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">Unit Price</th>
-          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">Total</th>
+          <th style="padding: 10px 12px; text-align: left; font-weight: 700; width: 45%;">${isNl ? 'Omschrijving' : 'Description'}</th>
+          <th style="padding: 10px 10px; text-align: center; font-weight: 700; width: 12%;">${isNl ? 'Aantal' : 'Qty'}</th>
+          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">${isNl ? 'Eenheidsprijs' : 'Unit Price'}</th>
+          <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 15%;">${isNl ? 'Totaal' : 'Total'}</th>
           <th style="padding: 10px 12px; text-align: right; font-weight: 700; width: 13%;">BTW (%)</th>
         </tr>
       </thead>
       <tbody>
-        ${rows || '<tr><td colspan="5" style="padding: 14px; text-align: center; color: #64748b; font-style: italic;">No items specified</td></tr>'}
+        ${rows || `<tr><td colspan="5" style="padding: 14px; text-align: center; color: #64748b; font-style: italic;">${isNl ? 'Geen regels opgegeven' : 'No items specified'}</td></tr>`}
       </tbody>
     </table>
   `;
@@ -632,7 +733,7 @@ async function generatePdf(htmlContent, data) {
 
   const taxBreakdownHtml = generateBtwSpecificationHtml(data.invoice?.taxBreakdown, sym, fmt);
   const paymentInstructionsHtml = generatePaymentInstructionsHtml(data.company, sym);
-  const totalsBreakdownHtml = generateTotalsBreakdownHtml(data.invoice, sym, fmt);
+  const totalsBreakdownHtml = generateTotalsBreakdownHtml(data.invoice, sym, fmt, isNl ? 'nl' : 'en');
 
   let populatedHtml = (htmlContent || '')
     .replace(/\$\{[^}]*\}/g, '')
@@ -658,12 +759,20 @@ async function generatePdf(htmlContent, data) {
     populatedHtml = populatedHtml.replace(/<div class="totals-card"[^>]*>[\s\S]*?<\/div>\s*<\/div>/i, totalsBreakdownHtml.trim());
   }
 
-  // EXEC-27: Eradicate raw implementation enums in PDFs
-  const { ENUM_TRANSLATIONS } = require('../utils/dutchLocaleUtil');
+  // EXEC-27 / B10 / B11: Eradicate raw implementation enums, localize for Dutch, & apply legal PDF sanitization
+  const { ENUM_TRANSLATIONS, translatePdfHtmlToDutch } = require('../utils/dutchLocaleUtil');
   for (const [rawKey, trans] of Object.entries(ENUM_TRANSLATIONS)) {
     const regex = new RegExp(`\\b${rawKey}\\b`, 'g');
-    populatedHtml = populatedHtml.replace(regex, trans.en);
+    populatedHtml = populatedHtml.replace(regex, isNl ? trans.nl : trans.en);
   }
+  if (isNl) {
+    populatedHtml = translatePdfHtmlToDutch(populatedHtml);
+  }
+  populatedHtml = sanitizeLegalPdfHtml(populatedHtml, {
+    isNl,
+    dueDate: data.invoice?.dueDate || data.invoice?.expire_date || '',
+    serviceDate: data.invoice?.serviceDate || data.invoice?.deliveryDate || '',
+  });
 
   // If template does not explicitly contain {{taxBreakdown}} or {{paymentInstructions}},
   // append them cleanly before </body> to ensure 100% statutory Belastingdienst compliance
@@ -724,7 +833,7 @@ async function generatePdf(htmlContent, data) {
 }
 
 exports.createInvoicePDF = async (req, res) => {
-  const { Id, emailTemplateId, content, eventType: reqEventType } = req.body;
+  const { Id, emailTemplateId, content, eventType: reqEventType, cc, additionalEmails } = req.body;
   if (!ObjectId.isValid(Id)) {
     return res.status(400).send('Invalid Invoice ID');
   }
@@ -746,12 +855,22 @@ exports.createInvoicePDF = async (req, res) => {
 
     const appSettings = await AppSettings.findOne();
 
-    // EXEC-20: Authoritative Recalculation
+    // B9: Ensure invoice leaving Draft receives a gap-free server number BEFORE PDF & email generation
+    const { isStagingEnvironment, getNextInvoiceIndex } = require('../utils/sequenceGenerator');
+    if (!invoice.index || String(invoice.index).trim() === '') {
+      const allocatedIndex = await getNextInvoiceIndex(invoice.Type || 'invoice', isStagingEnvironment());
+      invoice.index = allocatedIndex;
+      await Invoice.findByIdAndUpdate(Id, { index: allocatedIndex });
+    }
+
+    // EXEC-20 & B10: Authoritative Recalculation & Statutory Breakdown
     const calc = calculateCommercialTotals(invoice);
-    const { formatDutchDate } = require('../utils/statutoryInvoice');
+    const { formatDutchDate, computeStatutoryTaxBreakdown } = require('../utils/statutoryInvoice');
+    const taxBreakdown = computeStatutoryTaxBreakdown(calc.items, calc.subTotal, calc.discountedPrice, calc.vat);
     const effectiveDueDate = invoice.dueDate || invoice.expire_date || (invoice.date ? new Date(new Date(invoice.date).getTime() + 14 * 86400000) : new Date(Date.now() + 14 * 86400000));
     const formattedDueDate = formatDutchDate(effectiveDueDate);
     const formattedIssueDate = formatDutchDate(invoice.date || invoice.createdAt || new Date());
+    const formattedServiceDate = formatDutchDate(invoice.deliveryDate || invoice.serviceDate || invoice.date || invoice.createdAt || new Date());
     const freshInvoice = {
       ...(invoice.toObject ? invoice.toObject() : invoice),
       subTotal: calc.subTotal,
@@ -767,6 +886,9 @@ exports.createInvoicePDF = async (req, res) => {
       expire_date: formattedDueDate,
       dueDateFormatted: formattedDueDate,
       issueDateFormatted: formattedIssueDate,
+      deliveryDate: formattedServiceDate,
+      serviceDate: formattedServiceDate,
+      taxBreakdown,
     };
 
     let attachments = [];
@@ -812,6 +934,7 @@ exports.createInvoicePDF = async (req, res) => {
     const dispatchResult = await dispatchOutboxEmail({
       eventType,
       recipient,
+      cc: cc || additionalEmails,
       emailTemplateId,
       context: {
         company,
