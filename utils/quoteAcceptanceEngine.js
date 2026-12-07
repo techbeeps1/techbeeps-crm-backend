@@ -185,8 +185,31 @@ async function executeAcceptance({ quoteIdOrToken, acceptancePayload = {}, staff
     }
   }
 
+  // Apply customer optional line selections before calculating authoritative totals
+  if (Array.isArray(acceptancePayload.optionalSelections) && Array.isArray(quote.items)) {
+    const selectionById = new Map();
+    const selectionByIndex = new Map();
+    acceptancePayload.optionalSelections.forEach((sel) => {
+      if (!sel) return;
+      if (sel.itemId) selectionById.set(String(sel.itemId), Boolean(sel.enabled));
+      if (sel.index !== undefined && sel.index !== null) selectionByIndex.set(Number(sel.index), Boolean(sel.enabled));
+    });
+    quote.items.forEach((item, idx) => {
+      if (!item || !item.isOptional) return;
+      const itemIdStr = item._id ? String(item._id) : null;
+      if (itemIdStr && selectionById.has(itemIdStr)) {
+        item.enabled = selectionById.get(itemIdStr);
+      } else if (selectionByIndex.has(idx)) {
+        item.enabled = selectionByIndex.get(idx);
+      }
+    });
+  }
+
   // Authoritative financial totals calculation
   const calculatedTotals = calculateCommercialTotals(quote);
+  quote.subTotal = calculatedTotals.subTotal;
+  quote.total = calculatedTotals.total;
+  quote.btw = String(calculatedTotals.btw);
 
   const CompanyDetails = require('../models/companyModel');
   const { APPROVED_COMPANY_DETAILS } = require('./statutoryInvoice');

@@ -4,6 +4,19 @@ const Customer = require("../models/customer");
 const Address = require('../models/addressModel');
 const { validatePhoneNumber, normalizePhoneNumber, parseDutchName } = require('../utils/phoneValidator');
 
+function escapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildEmailMatchFilter(normEmail) {
+  return {
+    $or: [
+      { email: normEmail },
+      { email: new RegExp(`^${escapeRegExp(normEmail)}$`, 'i') },
+    ],
+  };
+}
+
 function formatDutchPostcode(pc) {
   if (!pc) return '';
   const clean = String(pc).trim().toUpperCase();
@@ -22,17 +35,17 @@ async function findExistingLead({ email, contact, mobile, excludeId }) {
 
   const orConditions = [];
   if (normEmail && normEmail.length > 3) {
-    orConditions.push({ email: new RegExp(`^${normEmail}$`, 'i') });
+    orConditions.push(buildEmailMatchFilter(normEmail));
   }
   if (cleanContact && cleanContact.length >= 8) {
-    const suffix = cleanContact.slice(-8);
-    orConditions.push({ contact: new RegExp(suffix) });
-    orConditions.push({ mobile: new RegExp(suffix) });
+    const escapedSuffix = escapeRegExp(cleanContact.slice(-8));
+    orConditions.push({ contact: new RegExp(escapedSuffix) });
+    orConditions.push({ mobile: new RegExp(escapedSuffix) });
   }
   if (cleanMobile && cleanMobile.length >= 8) {
-    const suffix = cleanMobile.slice(-8);
-    orConditions.push({ contact: new RegExp(suffix) });
-    orConditions.push({ mobile: new RegExp(suffix) });
+    const escapedSuffix = escapeRegExp(cleanMobile.slice(-8));
+    orConditions.push({ contact: new RegExp(escapedSuffix) });
+    orConditions.push({ mobile: new RegExp(escapedSuffix) });
   }
 
   if (orConditions.length === 0) return null;
@@ -328,14 +341,14 @@ exports.getLeadById = async (req, res) => {
     let existingCustomer = null;
     const leadEmail = (lead.email || '').trim().toLowerCase();
     if (leadEmail && leadEmail.length > 3) {
-      existingCustomer = await Customer.findOne({ email: new RegExp(`^${leadEmail}$`, 'i') });
+      existingCustomer = await Customer.findOne(buildEmailMatchFilter(leadEmail));
     }
     if (!existingCustomer && (lead.contact || lead.mobile)) {
       const cleanContact = String(lead.contact || lead.mobile).replace(/[\s\-\(\)\.]+/g, '');
       if (cleanContact.length >= 8) {
-        const suffix = cleanContact.slice(-8);
+        const escapedSuffix = escapeRegExp(cleanContact.slice(-8));
         existingCustomer = await Customer.findOne({
-          $or: [{ contact: new RegExp(suffix) }, { mobile: new RegExp(suffix) }]
+          $or: [{ contact: new RegExp(escapedSuffix) }, { mobile: new RegExp(escapedSuffix) }]
         });
       }
     }
@@ -380,7 +393,7 @@ exports.linkLeadToCustomer = async (req, res) => {
     if (customerId) {
       customer = await Customer.findById(customerId);
     } else if (lead.email) {
-      customer = await Customer.findOne({ email: new RegExp(`^${lead.email.trim()}$`, 'i') });
+      customer = await Customer.findOne(buildEmailMatchFilter(lead.email.trim().toLowerCase()));
     }
 
     if (!customer) {

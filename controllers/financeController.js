@@ -734,6 +734,8 @@ exports.DownloadInvoicePDF = async (req, res) => {
       items: calc.items,
       date: formatDutchDate(invoice.date || invoice.createdAt || new Date()),
       dueDate: formatDutchDate(invoice.expire_date || invoice.tokenExpiresAt || invoice.dueDate || (invoice.date ? new Date(new Date(invoice.date).getTime() + 30 * 86400000) : new Date(Date.now() + 30 * 86400000))),
+      expire_date: formatDutchDate(invoice.expire_date || invoice.tokenExpiresAt || invoice.dueDate || (invoice.date ? new Date(new Date(invoice.date).getTime() + 30 * 86400000) : new Date(Date.now() + 30 * 86400000))),
+      validUntil: formatDutchDate(invoice.expire_date || invoice.tokenExpiresAt || invoice.dueDate || (invoice.date ? new Date(new Date(invoice.date).getTime() + 30 * 86400000) : new Date(Date.now() + 30 * 86400000))),
       deliveryDate: formatDutchDate(invoice.deliveryDate || invoice.date || invoice.createdAt || new Date()),
     };
     const data = {

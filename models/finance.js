@@ -72,7 +72,9 @@ const financeSchema = new mongoose.Schema({
     description: { type: String },
     quantity: { type: Number },
     price: { type: Number },
-    btw: { type: String }
+    btw: { type: String },
+    isOptional: { type: Boolean, default: false },
+    enabled: { type: Boolean, default: true }
   }],
   paid: { type: Number, default: "00" },
   payment: { type: String, default: "Unpaid" },
