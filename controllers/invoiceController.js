@@ -163,14 +163,13 @@ const sanitizeInvoicePayload = async (data, existingInvoice = null) => {
     }
   }
 
-  // B9: Allocate sequential invoice number only when leaving Draft status
+  // B9: Never accept an invoice number from the browser; server allocates only when leaving Draft
+  delete payload.index;
   const { isStagingEnvironment, getNextInvoiceIndex } = require('../utils/sequenceGenerator');
   const isStaging = isStagingEnvironment();
   const targetStatus = String(payload.Status ?? existingInvoice?.Status ?? 'Draft').trim().toLowerCase();
-  if (targetStatus === 'draft') {
-    delete payload.index;
-  } else {
-    const currentIndex = payload.index || existingInvoice?.index;
+  if (targetStatus !== 'draft') {
+    const currentIndex = existingInvoice?.index;
     if (!currentIndex || String(currentIndex).trim() === '') {
       payload.index = await getNextInvoiceIndex(payload.Type || existingInvoice?.Type || 'invoice', isStaging);
     } else if (!isStaging && /^TEST-/i.test(String(currentIndex))) {

@@ -54,6 +54,11 @@ const paymentSchema = new mongoose.Schema({
         sparse: true,
         index: true
     },
+    reversalIndex: {
+        type: String,
+        sparse: true,
+        index: true
+    },
     idempotencyKey: {
         type: String,
         sparse: true,

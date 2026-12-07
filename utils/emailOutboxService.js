@@ -29,6 +29,10 @@ function getDutchFallbackTemplateHtml(eventType) {
       return `<p>Beste {{customer.firstName}},</p><p>Graag herinneren wij u aan factuur <strong>#{{invoice.index}}</strong> d.d. <strong>{{invoice.date}}</strong> (vervaldatum: <strong>{{invoice.dueDate}}</strong>) met een openstaand saldo van <strong>{{currencySymbol}} {{invoice.balanceDue}}</strong>.</p><p>Mocht uw betaling reeds onderweg zijn, dan kunt u deze herinnering als niet verzonden beschouwen.</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
     case 'PAYMENT_RECEIVED':
       return `<p>Beste {{customer.firstName}},</p><p>Hartelijk dank! Wij hebben uw betaling voor factuur <strong>#{{invoice.index}}</strong> ontvangen.</p><p>Reeds betaald: <strong>{{currencySymbol}} {{invoice.totalPaid}}</strong> &bull; Openstaand saldo: <strong>{{currencySymbol}} {{invoice.balanceDue}}</strong>.</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'CREDIT_NOTE_ISSUED':
+      return `<p>Beste {{customer.firstName}},</p><p>Bijgevoegd vindt u onze creditnota <strong>#{{extraData.documentNumber}}</strong> d.d. <strong>{{extraData.documentDate}}</strong> met betrekking tot factuur <strong>#{{invoice.index}}</strong> ter waarde van <strong>{{currencySymbol}} {{extraData.amount}}</strong>.</p><p>Reden: {{extraData.reason}}</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
+    case 'PAYMENT_REVERSED':
+      return `<p>Beste {{customer.firstName}},</p><p>Bijgevoegd vindt u de storneringsbevestiging <strong>#{{extraData.documentNumber}}</strong> d.d. <strong>{{extraData.documentDate}}</strong> voor factuur <strong>#{{invoice.index}}</strong> ter waarde van <strong>{{currencySymbol}} {{extraData.amount}}</strong>.</p><p>Reden: {{extraData.reason}}</p><p>Met vriendelijke groet,<br/>{{company.companyName}}</p>`;
     default:
       return null;
   }
@@ -51,6 +55,8 @@ const EMAIL_EVENTS = {
   INVOICE_ISSUED: 'INVOICE_ISSUED',
   INVOICE_REMINDER: 'INVOICE_REMINDER',
   PAYMENT_RECEIVED: 'PAYMENT_RECEIVED',
+  CREDIT_NOTE_ISSUED: 'CREDIT_NOTE_ISSUED',
+  PAYMENT_REVERSED: 'PAYMENT_REVERSED',
   POST_MOVE_THANKYOU: 'POST_MOVE_THANKYOU',
 };
 
@@ -549,7 +555,13 @@ async function dispatchOutboxEmail(options = {}) {
   const template = await resolveTemplateForEvent(eventType, emailTemplateId, appSettings);
   const isTemplateExplicitlyDutch = template?.name && /\b(nl|dutch|nederlands)\b/i.test(template.name);
   const dutchFallbackHtml = (isNl && !isTemplateExplicitlyDutch) ? getDutchFallbackTemplateHtml(eventType) : null;
-  const templateHtml = dutchFallbackHtml || template?.htmlContent || `<p>${isNl ? 'Beste' : 'Dear'} {{customer.firstName}},</p><p>${isNl ? 'Bericht betreffende' : 'Notice regarding'} ${eventType}.</p>`;
+  const defaultEventHtml =
+    eventType === EMAIL_EVENTS.CREDIT_NOTE_ISSUED
+      ? `<p>Dear {{customer.firstName}},</p><p>Please find attached Credit Note <strong>#{{extraData.documentNumber}}</strong> dated <strong>{{extraData.documentDate}}</strong> for Invoice <strong>#{{invoice.index}}</strong> in the amount of <strong>{{currencySymbol}} {{extraData.amount}}</strong>.</p><p>Reason: {{extraData.reason}}</p><p>Kind regards,<br/>{{company.companyName}}</p>`
+      : eventType === EMAIL_EVENTS.PAYMENT_REVERSED
+      ? `<p>Dear {{customer.firstName}},</p><p>Please find attached Payment Reversal Notice <strong>#{{extraData.documentNumber}}</strong> dated <strong>{{extraData.documentDate}}</strong> for Invoice <strong>#{{invoice.index}}</strong> in the amount of <strong>{{currencySymbol}} {{extraData.amount}}</strong>.</p><p>Reason: {{extraData.reason}}</p><p>Kind regards,<br/>{{company.companyName}}</p>`
+      : `<p>${isNl ? 'Beste' : 'Dear'} {{customer.firstName}},</p><p>${isNl ? 'Bericht betreffende' : 'Notice regarding'} ${eventType}.</p>`;
+  const templateHtml = dutchFallbackHtml || template?.htmlContent || defaultEventHtml;
   const templateName = dutchFallbackHtml ? `Dutch (${eventType})` : (template?.name || 'Default Template');
 
   // 6. Template Rendering
@@ -590,6 +602,12 @@ async function dispatchOutboxEmail(options = {}) {
         case EMAIL_EVENTS.PAYMENT_RECEIVED:
           finalSubject = `Betalingsbewijs bevestigd: Factuur #${invIndex} - ${compName}`;
           break;
+        case EMAIL_EVENTS.CREDIT_NOTE_ISSUED:
+          finalSubject = `Creditnota #${context.extraData?.documentNumber || ''} voor Factuur #${invIndex} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.PAYMENT_REVERSED:
+          finalSubject = `Stornering #${context.extraData?.documentNumber || ''} voor Factuur #${invIndex} - ${compName}`;
+          break;
         case EMAIL_EVENTS.SURVEY_SCHEDULED:
           finalSubject = `Afspraak bevestigd: Taxatie & Inspectie - ${compName}`;
           break;
@@ -627,6 +645,12 @@ async function dispatchOutboxEmail(options = {}) {
           break;
         case EMAIL_EVENTS.PAYMENT_RECEIVED:
           finalSubject = `Payment Receipt Confirmed: Invoice #${invIndex} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.CREDIT_NOTE_ISSUED:
+          finalSubject = `Credit Note #${context.extraData?.documentNumber || ''} for Invoice #${invIndex} - ${compName}`;
+          break;
+        case EMAIL_EVENTS.PAYMENT_REVERSED:
+          finalSubject = `Payment Reversal #${context.extraData?.documentNumber || ''} for Invoice #${invIndex} - ${compName}`;
           break;
         case EMAIL_EVENTS.SURVEY_SCHEDULED:
           finalSubject = `Appointment Confirmed: Survey & Inspection - ${compName}`;

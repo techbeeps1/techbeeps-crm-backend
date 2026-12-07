@@ -663,6 +663,87 @@ exports.financeListByCustomerId = async (req, res) => {
   }
 };
 
+async function buildCanonicalQuotePdfPayload(invoice) {
+  const {
+    APPROVED_COMPANY_DETAILS,
+    formatDutchDate,
+    formatCustomerAddress,
+  } = require('../utils/statutoryInvoice');
+
+  const companySource = invoice.companySnapshot || await CompanyDetails.findOne() || APPROVED_COMPANY_DETAILS;
+  const company = {
+    ...APPROVED_COMPANY_DETAILS,
+    ...(companySource.toObject ? companySource.toObject() : companySource),
+  };
+  company.kvkNumber = company.kvkNumber || company.companyRegNumber || APPROVED_COMPANY_DETAILS.kvkNumber;
+  company.companyRegNumber = company.kvkNumber;
+  company.btwNumber = company.btwNumber || company.companyVatNumber || company.companyTaxNumber || APPROVED_COMPANY_DETAILS.btwNumber;
+  company.companyVatNumber = company.btwNumber;
+  company.companyTaxNumber = company.btwNumber;
+  company.bankName = company.bankName || APPROVED_COMPANY_DETAILS.bankName;
+  company.iban = company.iban || APPROVED_COMPANY_DETAILS.iban;
+  company.bic = company.bic || APPROVED_COMPANY_DETAILS.bic;
+
+  const rawCustomer = invoice.customerSnapshot || invoice.customer || {};
+  const customerObj = rawCustomer.toObject ? rawCustomer.toObject() : { ...rawCustomer };
+  const customer = {
+    ...customerObj,
+    name: customerObj.name || `${customerObj.firstName || ''} ${customerObj.lastName || ''}`.trim() || customerObj.companyName || 'Valued Customer',
+    address: formatCustomerAddress(customerObj.address),
+    email: customerObj.email || '',
+    phone: customerObj.phone || customerObj.telephone || customerObj.mobile || customerObj.contact || '',
+    telephone: customerObj.telephone || customerObj.phone || customerObj.mobile || customerObj.contact || '',
+    vatNumber: customerObj.vatNumber || customerObj.btwNumber || '',
+  };
+
+  const appSettings = await AppSettings.findOne();
+  // EXEC-20: Authoritative Recalculation (Eliminate stale memoization/cached totals)
+  const calc = calculateCommercialTotals(invoice);
+  const resolvedDueDateRaw = invoice.expire_date || invoice.tokenExpiresAt || invoice.dueDate || (invoice.date ? new Date(new Date(invoice.date).getTime() + 30 * 86400000) : new Date(Date.now() + 30 * 86400000));
+  const formattedDueDate = formatDutchDate(resolvedDueDateRaw);
+  const freshInvoice = {
+    ...(invoice.toObject ? invoice.toObject() : invoice),
+    subTotal: calc.subTotal,
+    discount: calc.discount,
+    discountedPrice: calc.discountedPrice,
+    btw: calc.btw,
+    total: calc.total,
+    net: calc.net,
+    totalVat: calc.totalVat,
+    items: calc.items,
+    date: formatDutchDate(invoice.date || invoice.createdAt || new Date()),
+    dueDate: formattedDueDate,
+    expire_date: formattedDueDate,
+    validUntil: formattedDueDate,
+    deliveryDate: formatDutchDate(invoice.deliveryDate || invoice.date || invoice.createdAt || new Date()),
+  };
+
+  const data = {
+    company,
+    customer,
+    invoice: freshInvoice,
+    currency: appSettings?.currency || 'EUR',
+    currencySymbol: appSettings?.currencySymbol || '€',
+    currencyPosition: appSettings?.currencyPosition || 'before',
+    currencyDecimals: appSettings?.currencyDecimals !== undefined ? appSettings.currencyDecimals : 2,
+  };
+
+  let html = invoice.financialTemplate?.htmlContent;
+  if (!html) {
+    const defaultTemplate = await DocumentTemplate.findOne({
+      $or: [
+        { type: 'quote' },
+        { name: /relocation.*estimate/i },
+        { name: /quotation/i },
+        { name: /quote/i }
+      ]
+    });
+    html = defaultTemplate?.htmlContent || '<html><body><h1>Quote</h1>{{items}}</body></html>';
+  }
+
+  return { company, customer, freshInvoice, appSettings, data, html };
+}
+
 exports.DownloadInvoicePDF = async (req, res) => {
   const { Id } = req.body;
   const staffUser = getAuthenticatedStaff(req);
@@ -686,80 +767,7 @@ exports.DownloadInvoicePDF = async (req, res) => {
       return res.status(404).send("Invoice not found");
     }
 
-    const {
-      APPROVED_COMPANY_DETAILS,
-      formatDutchDate,
-      formatCustomerAddress,
-      computeStatutoryTaxBreakdown,
-    } = require('../utils/statutoryInvoice');
-
-    const companySource = invoice.companySnapshot || await CompanyDetails.findOne() || APPROVED_COMPANY_DETAILS;
-    const company = {
-      ...APPROVED_COMPANY_DETAILS,
-      ...(companySource.toObject ? companySource.toObject() : companySource),
-    };
-    company.kvkNumber = company.kvkNumber || company.companyRegNumber || APPROVED_COMPANY_DETAILS.kvkNumber;
-    company.companyRegNumber = company.kvkNumber;
-    company.btwNumber = company.btwNumber || company.companyVatNumber || company.companyTaxNumber || APPROVED_COMPANY_DETAILS.btwNumber;
-    company.companyVatNumber = company.btwNumber;
-    company.companyTaxNumber = company.btwNumber;
-    company.bankName = company.bankName || APPROVED_COMPANY_DETAILS.bankName;
-    company.iban = company.iban || APPROVED_COMPANY_DETAILS.iban;
-    company.bic = company.bic || APPROVED_COMPANY_DETAILS.bic;
-
-    const rawCustomer = invoice.customerSnapshot || invoice.customer || {};
-    const customerObj = rawCustomer.toObject ? rawCustomer.toObject() : { ...rawCustomer };
-    const customer = {
-      ...customerObj,
-      name: customerObj.name || `${customerObj.firstName || ''} ${customerObj.lastName || ''}`.trim() || customerObj.companyName || 'Valued Customer',
-      address: formatCustomerAddress(customerObj.address),
-      email: customerObj.email || '',
-      phone: customerObj.phone || customerObj.telephone || customerObj.mobile || customerObj.contact || '',
-      telephone: customerObj.telephone || customerObj.phone || customerObj.mobile || customerObj.contact || '',
-      vatNumber: customerObj.vatNumber || customerObj.btwNumber || '',
-    };
-
-    const appSettings = await AppSettings.findOne();
-    // EXEC-20: Authoritative Recalculation (Eliminate stale memoization/cached totals)
-    const calc = calculateCommercialTotals(invoice);
-    const freshInvoice = {
-      ...(invoice.toObject ? invoice.toObject() : invoice),
-      subTotal: calc.subTotal,
-      discount: calc.discount,
-      discountedPrice: calc.discountedPrice,
-      btw: calc.btw,
-      total: calc.total,
-      net: calc.net,
-      totalVat: calc.totalVat,
-      items: calc.items,
-      date: formatDutchDate(invoice.date || invoice.createdAt || new Date()),
-      dueDate: formatDutchDate(invoice.expire_date || invoice.tokenExpiresAt || invoice.dueDate || (invoice.date ? new Date(new Date(invoice.date).getTime() + 30 * 86400000) : new Date(Date.now() + 30 * 86400000))),
-      expire_date: formatDutchDate(invoice.expire_date || invoice.tokenExpiresAt || invoice.dueDate || (invoice.date ? new Date(new Date(invoice.date).getTime() + 30 * 86400000) : new Date(Date.now() + 30 * 86400000))),
-      validUntil: formatDutchDate(invoice.expire_date || invoice.tokenExpiresAt || invoice.dueDate || (invoice.date ? new Date(new Date(invoice.date).getTime() + 30 * 86400000) : new Date(Date.now() + 30 * 86400000))),
-      deliveryDate: formatDutchDate(invoice.deliveryDate || invoice.date || invoice.createdAt || new Date()),
-    };
-    const data = {
-      company,
-      customer,
-      invoice: freshInvoice,
-      currency: appSettings?.currency || 'EUR',
-      currencySymbol: appSettings?.currencySymbol || '€',
-      currencyPosition: appSettings?.currencyPosition || 'before',
-      currencyDecimals: appSettings?.currencyDecimals !== undefined ? appSettings.currencyDecimals : 2,
-    };
-
-    let html = invoice.financialTemplate?.htmlContent;
-    if (!html) {
-      const defaultTemplate = await DocumentTemplate.findOne({
-        $or: [
-          { type: 'quote' },
-          { name: /relocation.*estimate/i },
-          { name: /quotation/i },
-          { name: /quote/i }
-        ]
-      });
-      html = defaultTemplate?.htmlContent || '<html><body><h1>Quote</h1>{{items}}</body></html>';
-    }
+    const { data, html } = await buildCanonicalQuotePdfPayload(invoice);
     const pdfBuffer = await generatePdf(html, data);
 
     res.set({
@@ -1014,15 +1022,15 @@ async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, conten
       message: `Cannot send quotation: margin (${invoice.marginApproval.achievedMarginPercent}%) is below threshold (${invoice.marginApproval.thresholdPercent}%) and requires Admin approval (Status: ${invoice.marginApproval.status}).`,
     };
   }
-  let company = await CompanyDetails.findOne();
-  if (!company) {
-    company = {
-      companyName: 'Universal Movers B.V.',
-      companyEmail: process.env.SMTP_USER || 'info@universalmovers.nl',
-    };
-  }
-
-  const appSettings = await AppSettings.findOne();
+  // Build canonical payload shared between downloaded PDF, emailed PDF attachment, and email body
+  const {
+    company,
+    customer,
+    freshInvoice,
+    appSettings,
+    data: canonicalPdfData,
+    html: canonicalHtml,
+  } = await buildCanonicalQuotePdfPayload(invoice);
 
   // Determine canonical event
   let eventType = reqEventType;
@@ -1038,32 +1046,12 @@ async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, conten
   let attachments = [];
   if (!content) {
     const data = {
-      company: company,
-      customer: invoice.customer || {},
-      invoice: invoice,
+      ...canonicalPdfData,
       code: `/${invoice._id}`,
-      currency: appSettings?.currency || 'EUR',
-      currencySymbol: appSettings?.currencySymbol || '€',
-      currencyPosition: appSettings?.currencyPosition || 'before',
-      currencyDecimals: appSettings?.currencyDecimals !== undefined ? appSettings.currencyDecimals : 2,
     };
 
-    let html = invoice.financialTemplate?.htmlContent;
-    if (!html) {
-      const defaultTemplate = await DocumentTemplate.findOne({
-        $or: [
-          { type: 'offer' },
-          { type: 'quote' },
-          { name: /standard quotation/i },
-          { name: /quotation/i },
-          { name: /quote/i }
-        ]
-      });
-      html = defaultTemplate?.htmlContent || '<html><body><h1>Quotation</h1></body></html>';
-    }
-
     try {
-      const pdfBuffer = await generatePdf(html, data);
+      const pdfBuffer = await generatePdf(canonicalHtml, data);
       if (pdfBuffer) {
         attachments.push({
           filename: `Quotation_${invoice.index || invoice._id}.pdf`,
@@ -1086,8 +1074,8 @@ async function dispatchQuotationEmailInternal({ quoteId, emailTemplateId, conten
     emailTemplateId,
     context: {
       company,
-      customer: invoice.customer || {},
-      invoice,
+      customer,
+      invoice: freshInvoice,
       code: quoteCode,
       capabilityToken: invoice.capabilityToken,
       currency: appSettings?.currency || 'EUR',

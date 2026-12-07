@@ -30,18 +30,22 @@ function isStagingEnvironment() {
  * Guarantee: Strictly sequential, gap-free, zero-collision invoice numbers.
  */
 async function getNextInvoiceIndex(Type = 'invoice', isStaging = isStagingEnvironment(), year = new Date().getFullYear()) {
+  const normalizedType = String(Type || 'invoice').trim().toLowerCase();
   const prefix = isStaging ? 'TEST-INV-' : '';
-  const seqKey = `invoice_${prefix}${year}_${Type}`;
+  const seqKey = `invoice_${prefix}${year}_${normalizedType}`;
 
   // Check if counter already exists
   let counter = await Counter.findById(seqKey);
 
   if (!counter) {
-    // Dynamically initialize from current maximum index in database
+    // Dynamically initialize from current maximum index in database (strictly matching production vs staging prefix)
     const Invoice = mongoose.model('Invoice');
+    const seriesRegex = isStaging
+      ? new RegExp(`^TEST-INV-${year}/(\\d+)$`)
+      : new RegExp(`^${year}/(\\d+)$`);
     const existingInvoices = await Invoice.find({
-      Type,
-      index: new RegExp(`${year}/(\\d+)`)
+      Type: new RegExp(`^${normalizedType}$`, 'i'),
+      index: seriesRegex
     }, 'index').lean();
 
     let maxNum = 0;
@@ -77,26 +81,28 @@ async function getNextInvoiceIndex(Type = 'invoice', isStaging = isStagingEnviro
 }
 
 /**
- * Thread-safe atomic credit note sequence allocator.
- * Produces format: CN-2026/0001 (or TEST-CN-2026/0001 in staging).
+ * Shared atomic ledger document sequence allocator (Credit Notes & Payment Reversals).
  */
-async function getNextCreditNoteIndex(isStaging = isStagingEnvironment(), year = new Date().getFullYear()) {
-  const prefix = isStaging ? 'TEST-CN-' : 'CN-';
-  const seqKey = `credit_note_${prefix}${year}`;
+async function getNextLedgerDocumentIndex(docType, prefixBase, fieldName, isStaging = isStagingEnvironment(), year = new Date().getFullYear()) {
+  const prefix = isStaging ? `TEST-${prefixBase}-` : `${prefixBase}-`;
+  const seqKey = `${docType}_${prefix}${year}`;
 
   let counter = await Counter.findById(seqKey);
 
   if (!counter) {
     const Payment = mongoose.model('Payment');
-    const existingCredits = await Payment.find({
-      type: 'credit_note',
-      creditNoteIndex: new RegExp(`${year}/(\\d+)`)
-    }, 'creditNoteIndex').lean();
+    const seriesRegex = isStaging
+      ? new RegExp(`^TEST-${prefixBase}-${year}/(\\d+)$`)
+      : new RegExp(`^${prefixBase}-${year}/(\\d+)$`);
+    const existingDocs = await Payment.find({
+      type: docType,
+      [fieldName]: seriesRegex
+    }, fieldName).lean();
 
     let maxNum = 0;
-    existingCredits.forEach(cn => {
-      if (cn.creditNoteIndex) {
-        const m = String(cn.creditNoteIndex).match(/(\d+)$/);
+    existingDocs.forEach(doc => {
+      if (doc[fieldName]) {
+        const m = String(doc[fieldName]).match(/(\d+)$/);
         if (m) {
           const num = parseInt(m[1], 10);
           if (num > maxNum) maxNum = num;
@@ -122,6 +128,22 @@ async function getNextCreditNoteIndex(isStaging = isStagingEnvironment(), year =
   );
 
   return `${prefix}${year}/${String(updatedCounter.seq).padStart(4, '0')}`;
+}
+
+/**
+ * Thread-safe atomic credit note sequence allocator.
+ * Produces format: CN-2026/0001 (or TEST-CN-2026/0001 in staging).
+ */
+async function getNextCreditNoteIndex(isStaging = isStagingEnvironment(), year = new Date().getFullYear()) {
+  return getNextLedgerDocumentIndex('credit_note', 'CN', 'creditNoteIndex', isStaging, year);
+}
+
+/**
+ * Thread-safe atomic payment reversal sequence allocator.
+ * Produces format: REV-2026/0001 (or TEST-REV-2026/0001 in staging).
+ */
+async function getNextReversalIndex(isStaging = isStagingEnvironment(), year = new Date().getFullYear()) {
+  return getNextLedgerDocumentIndex('reversal', 'REV', 'reversalIndex', isStaging, year);
 }
 
 /**
@@ -321,6 +343,7 @@ module.exports = {
   isStagingEnvironment,
   getNextInvoiceIndex,
   getNextCreditNoteIndex,
+  getNextReversalIndex,
   getNextQuoteIndex,
   getNextJobIndex,
   getNextLeadIndex,

@@ -41,8 +41,18 @@ function validateCommercialPayload(payload = {}) {
     payload.crewCount,
     payload.numberOfMovers,
     payload.relocation?.numberOfMovers,
+    payload.relocation?.movers,
     payload.pricingJob?.movers,
+    payload.jobinput?.movers,
+    payload.jobinput?.numberOfMovers,
+    payload.jobinput?.dynamicFields?.movers,
+    payload.jobinput?.dynamicFields?.numberOfMovers,
   ];
+  if (payload.jobinput && typeof payload.jobinput === 'object') {
+    Object.entries(payload.jobinput).forEach(([k, v]) => {
+      if (/mover/i.test(k)) moverCandidates.push(v);
+    });
+  }
   for (const mv of moverCandidates) {
     if (mv !== undefined && mv !== null && mv !== '') {
       const mNum = Number(mv);

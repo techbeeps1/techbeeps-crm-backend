@@ -165,30 +165,16 @@ invoiceSchema.pre('save', async function () {
     this.tokenExpiresAt = expiry;
   }
 
-  // B9: Never consume a sequential invoice number while in Draft status
+  // B9: Never consume a sequential invoice number while in Draft status, and never trust client-supplied index
   const normalizedStatus = String(this.Status || 'Draft').trim().toLowerCase();
   if (normalizedStatus === 'draft') {
-    if (!this.index || String(this.index).trim() === '') {
-      this.index = undefined;
-    }
+    this.index = undefined;
     return;
   }
 
   const { isStagingEnvironment, getNextInvoiceIndex } = require('../utils/sequenceGenerator');
   const isStaging = isStagingEnvironment();
-  const prefix = isStaging ? 'TEST-INV-' : '';
   const currentYear = new Date().getFullYear();
-
-  // If index is already explicitly provided
-  if (this.index && typeof this.index === 'string' && this.index.trim() !== '') {
-    if (isStaging && !this.index.startsWith('TEST-')) {
-      this.index = `${prefix}${this.index}`;
-    } else if (!isStaging && this.index.startsWith('TEST-')) {
-      this.index = this.index.replace(/^TEST-(?:INV-)?/i, '');
-    }
-    return;
-  }
-
   const Type = this.Type || 'invoice';
   this.index = await getNextInvoiceIndex(Type, isStaging, currentYear);
 });

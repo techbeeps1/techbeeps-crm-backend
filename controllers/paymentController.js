@@ -3,7 +3,7 @@ const Payment = require('../models/PaymentRecordModel');
 const Invoice = require('../models/invoice');
 const FinancialAuditLog = require('../models/financialAuditModel');
 const { calculateInvoiceBalance, syncInvoiceLedgerBalance, roundToCents } = require('../utils/financialLedger');
-const { getNextCreditNoteIndex } = require('../utils/sequenceGenerator');
+const { getNextCreditNoteIndex, getNextReversalIndex, isStagingEnvironment } = require('../utils/sequenceGenerator');
 const { logFinancialEvent } = require('../utils/auditLogger');
 
 /**
@@ -180,6 +180,11 @@ const reversePayment = async (req, res) => {
       originalPayment.reversalReason = reason || 'Reversal requested by authorized user';
       await originalPayment.save(session ? { session } : undefined);
 
+      // Allocate atomic sequence index: REV-YYYY/XXXX
+      const linkedInvoice = await Invoice.findById(originalPayment.invoiceId).lean();
+      const isStaging = typeof linkedInvoice?.isStaging === 'boolean' ? linkedInvoice.isStaging : isStagingEnvironment();
+      const reversalIndex = await getNextReversalIndex(isStaging, new Date().getFullYear());
+
       // 2. Create append-only reversal record in the ledger
       const reversalRecord = new Payment({
         invoiceId: originalPayment.invoiceId,
@@ -192,8 +197,9 @@ const reversePayment = async (req, res) => {
         recordedBy: actorId,
         authorName: actorName,
         reversalOf: originalPayment._id,
+        reversalIndex,
         reversalReason: reason || 'Reversal of payment #' + originalPayment._id,
-        description: `Reversal of payment dated ${originalPayment.date?.toISOString()?.split('T')[0]}: ${reason || 'Authorized reversal'}`,
+        description: `Reversal ${reversalIndex} of payment dated ${originalPayment.date?.toISOString()?.split('T')[0]}: ${reason || 'Authorized reversal'}`,
       });
       await reversalRecord.save(session ? { session } : undefined);
 
@@ -209,7 +215,7 @@ const reversePayment = async (req, res) => {
         currency: 'EUR',
         req,
         reason: reason || 'Payment reversal',
-        metadata: { originalPaymentId: originalPayment._id, reversalRecordId: reversalRecord._id },
+        metadata: { originalPaymentId: originalPayment._id, reversalRecordId: reversalRecord._id, reversalIndex },
       });
 
       if (session) {
@@ -415,6 +421,266 @@ const getFinancialAuditLogs = async (req, res) => {
   }
 };
 
+function escapeLedgerHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+async function renderLedgerHtmlToPdfBuffer(htmlContent) {
+  const puppeteer = require('puppeteer-core');
+  const chromium = require('@sparticuz/chromium');
+  const fs = require('fs');
+  const isLocal = process.env.NODE_ENV === 'development' || process.platform === 'win32';
+
+  const resolveChromePath = () => {
+    const candidates = [
+      process.env.CHROME_BIN,
+      process.env.CHROME_PATH,
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      process.env.LOCALAPPDATA ? `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe` : null,
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+    ].filter(Boolean);
+    return candidates.find((p) => fs.existsSync(p)) || 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe';
+  };
+
+  let browser;
+  try {
+    const launchOptions = isLocal
+      ? { executablePath: resolveChromePath(), headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox'] }
+      : { args: chromium.args, defaultViewport: chromium.defaultViewport, executablePath: await chromium.executablePath(), headless: chromium.headless };
+
+    browser = await puppeteer.launch(launchOptions);
+    const page = await browser.newPage();
+    await page.setContent(htmlContent, { waitUntil: 'networkidle0' });
+    return await page.pdf({
+      format: 'A4',
+      printBackground: true,
+      margin: { top: '16mm', right: '16mm', bottom: '16mm', left: '16mm' },
+    });
+  } finally {
+    if (browser) await browser.close();
+  }
+}
+
+async function buildLedgerDocumentPdfAndContext(paymentId) {
+  if (!mongoose.Types.ObjectId.isValid(paymentId)) {
+    return { errorStatus: 400, errorMessage: 'Invalid ledger record ID.' };
+  }
+  const payment = await Payment.findById(paymentId).lean();
+  if (!payment) {
+    return { errorStatus: 404, errorMessage: 'Ledger record not found.' };
+  }
+  if (!['credit_note', 'reversal'].includes(payment.type)) {
+    return { errorStatus: 400, errorMessage: 'PDF/Email is only supported for Credit Notes and Payment Reversals.' };
+  }
+
+  const invoice = await Invoice.findById(payment.invoiceId).populate('customer').lean();
+  if (!invoice) {
+    return { errorStatus: 404, errorMessage: 'Associated invoice not found.' };
+  }
+
+  const CompanyDetails = require('../models/companyModel');
+  const AppSettings = require('../models/appSettingModel');
+  const { APPROVED_COMPANY_DETAILS, formatCustomerAddress } = require('../utils/statutoryInvoice');
+  const { formatDutchDate, isDutchCustomer } = require('../utils/dutchLocaleUtil');
+
+  const companyDoc = (await CompanyDetails.findOne().lean()) || {};
+  const company = {
+    ...APPROVED_COMPANY_DETAILS,
+    ...companyDoc,
+    kvkNumber: companyDoc.kvkNumber || companyDoc.companyRegNumber || APPROVED_COMPANY_DETAILS.kvkNumber,
+    btwNumber: companyDoc.btwNumber || companyDoc.companyVatNumber || companyDoc.companyTaxNumber || APPROVED_COMPANY_DETAILS.btwNumber,
+    iban: companyDoc.iban || APPROVED_COMPANY_DETAILS.iban,
+    bic: companyDoc.bic || APPROVED_COMPANY_DETAILS.bic,
+  };
+  const appSettings = (await AppSettings.findOne().lean()) || {};
+  const sym = appSettings.currencySymbol || '€';
+
+  const customer = invoice.customer || {};
+  const customerName = `${customer.firstName || ''} ${customer.lastName || ''}`.trim() || customer.companyName || 'Customer';
+  const customerAddress = formatCustomerAddress(customer.address);
+  const isNl = isDutchCustomer(customer);
+  const isCreditNote = payment.type === 'credit_note';
+
+  const documentNumber = isCreditNote
+    ? (payment.creditNoteIndex || `CN-${String(payment._id).slice(-6).toUpperCase()}`)
+    : (payment.reversalIndex || `REV-${String(payment._id).slice(-6).toUpperCase()}`);
+  const documentDate = formatDutchDate(payment.date || payment.createdAt || new Date());
+  const absAmount = Math.abs(Number(payment.amount) || 0);
+  const netAmount = payment.netAmount !== undefined ? Math.abs(Number(payment.netAmount)) : absAmount;
+  const taxAmount = payment.taxAmount !== undefined ? Math.abs(Number(payment.taxAmount)) : 0;
+  const taxRate = payment.taxRate !== undefined ? Number(payment.taxRate) : 0;
+  const reasonText = payment.reversalReason || payment.description || (isCreditNote ? 'Credit Note adjustment' : 'Payment reversal');
+
+  const title = isCreditNote
+    ? (isNl ? 'Creditnota' : 'Credit Note')
+    : (isNl ? 'Storneringsbevestiging' : 'Payment Reversal Notice');
+  const accentColor = isCreditNote ? '#7c3aed' : '#e11d48';
+
+  const html = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /><title>${escapeLedgerHtml(title)} ${escapeLedgerHtml(documentNumber)}</title></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; margin: 0; padding: 0;">
+  <div style="border-top: 6px solid ${accentColor}; padding: 24px 0;">
+    <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e2e8f0; padding-bottom: 18px; margin-bottom: 22px;">
+      <div>
+        <h1 style="margin: 0 0 6px 0; font-size: 24px; color: ${accentColor};">${escapeLedgerHtml(title)}</h1>
+        <div style="font-size: 13px; color: #475569;"><strong>${isNl ? 'Documentnr.' : 'Document #'}:</strong> ${escapeLedgerHtml(documentNumber)}</div>
+        <div style="font-size: 13px; color: #475569;"><strong>${isNl ? 'Datum' : 'Date'}:</strong> ${escapeLedgerHtml(documentDate)}</div>
+        <div style="font-size: 13px; color: #475569;"><strong>${isNl ? 'Factuurreferentie' : 'Original Invoice #'}:</strong> ${escapeLedgerHtml(invoice.index || invoice._id)}</div>
+      </div>
+      <div style="text-align: right; font-size: 12px; color: #475569; line-height: 1.5;">
+        <div style="font-size: 15px; font-weight: 700; color: #0f172a;">${escapeLedgerHtml(company.companyName)}</div>
+        <div>${escapeLedgerHtml(company.companyAddress || '')}</div>
+        <div>${escapeLedgerHtml(company.companyEmail || '')} ${company.companyPhone ? '• ' + escapeLedgerHtml(company.companyPhone) : ''}</div>
+        <div>KvK: ${escapeLedgerHtml(company.kvkNumber)} • BTW: ${escapeLedgerHtml(company.btwNumber)}</div>
+        <div>IBAN: ${escapeLedgerHtml(company.iban)}</div>
+      </div>
+    </div>
+
+    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; margin-bottom: 22px; font-size: 13px;">
+      <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 700; margin-bottom: 4px;">${isNl ? 'Klantgegevens' : 'Customer Details'}</div>
+      <div style="font-weight: 700; color: #0f172a;">${escapeLedgerHtml(customerName)}</div>
+      ${customer.companyName ? `<div>${escapeLedgerHtml(customer.companyName)}</div>` : ''}
+      ${customerAddress ? `<div>${escapeLedgerHtml(customerAddress)}</div>` : ''}
+      ${customer.email ? `<div>${escapeLedgerHtml(customer.email)}</div>` : ''}
+    </div>
+
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 22px; font-size: 13px;">
+      <thead>
+        <tr style="background: #f1f5f9; border-bottom: 2px solid #cbd5e1;">
+          <th style="padding: 10px 12px; text-align: left;">${isNl ? 'Omschrijving' : 'Description / Reason'}</th>
+          <th style="padding: 10px 12px; text-align: right;">${isNl ? 'BTW %' : 'VAT %'}</th>
+          <th style="padding: 10px 12px; text-align: right;">${isNl ? 'Bedrag' : 'Amount'}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr style="border-bottom: 1px solid #e2e8f0;">
+          <td style="padding: 12px;">${escapeLedgerHtml(reasonText)}</td>
+          <td style="padding: 12px; text-align: right;">${isCreditNote ? `${taxRate}%` : '—'}</td>
+          <td style="padding: 12px; text-align: right; font-weight: 700; color: ${accentColor};">-${sym} ${absAmount.toFixed(2)}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div style="margin-left: auto; width: 290px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; font-size: 13px;">
+      ${isCreditNote ? `
+      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>${isNl ? 'Subtotaal (excl. BTW)' : 'Net Amount'}:</span><span>-${sym} ${netAmount.toFixed(2)}</span></div>
+      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>BTW (${taxRate}%):</span><span>-${sym} ${taxAmount.toFixed(2)}</span></div>
+      ` : ''}
+      <div style="display: flex; justify-content: space-between; border-top: 2px solid ${accentColor}; margin-top: 6px; padding-top: 8px; font-weight: 800; font-size: 15px;">
+        <span>${isNl ? 'Totaal' : 'Total'}:</span>
+        <span style="color: ${accentColor};">-${sym} ${absAmount.toFixed(2)}</span>
+      </div>
+    </div>
+
+    <p style="margin-top: 28px; font-size: 11px; color: #64748b;">
+      ${isNl
+        ? `Dit document hoort bij de oorspronkelijke factuur #${escapeLedgerHtml(invoice.index || invoice._id)}. De oorspronkelijke factuur blijft ongewijzigd in de administratie.`
+        : `This document references original Invoice #${escapeLedgerHtml(invoice.index || invoice._id)}. The original invoice remains unchanged in the accounting ledger.`}
+    </p>
+  </div>
+</body>
+</html>`;
+
+  const pdfBuffer = await renderLedgerHtmlToPdfBuffer(html);
+  const filename = `${isCreditNote ? 'CreditNote' : 'Reversal'}_${documentNumber.replace(/[\/\\]/g, '_')}.pdf`;
+
+  return {
+    payment,
+    invoice,
+    company,
+    customer,
+    isCreditNote,
+    documentNumber,
+    documentDate,
+    absAmount,
+    reasonText,
+    filename,
+    pdfBuffer,
+  };
+}
+
+const downloadLedgerDocumentPdf = async (req, res) => {
+  try {
+    const { paymentId } = req.params;
+    const ctx = await buildLedgerDocumentPdfAndContext(paymentId);
+    if (ctx.errorStatus) {
+      return res.status(ctx.errorStatus).json({ message: ctx.errorMessage });
+    }
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${ctx.filename}"`,
+      'Content-Length': ctx.pdfBuffer.length,
+    });
+    return res.send(ctx.pdfBuffer);
+  } catch (error) {
+    console.error('downloadLedgerDocumentPdf error:', error);
+    return res.status(500).json({ message: 'Failed to generate PDF', error: error.message });
+  }
+};
+
+const sendLedgerDocumentEmail = async (req, res) => {
+  try {
+    const { paymentId } = req.params;
+    const ctx = await buildLedgerDocumentPdfAndContext(paymentId);
+    if (ctx.errorStatus) {
+      return res.status(ctx.errorStatus).json({ message: ctx.errorMessage });
+    }
+    const recipient = (req.body?.recipient || ctx.customer?.email || '').trim();
+    if (!recipient) {
+      return res.status(400).json({ message: 'Customer email address is missing.' });
+    }
+
+    const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
+    const eventType = ctx.isCreditNote ? EMAIL_EVENTS.CREDIT_NOTE_ISSUED : EMAIL_EVENTS.PAYMENT_REVERSED;
+    const result = await dispatchOutboxEmail({
+      eventType,
+      recipient,
+      context: {
+        company: ctx.company,
+        customer: ctx.customer,
+        invoice: ctx.invoice,
+        extraData: {
+          documentNumber: ctx.documentNumber,
+          documentDate: ctx.documentDate,
+          amount: ctx.absAmount.toFixed(2),
+          reason: ctx.reasonText,
+        },
+      },
+      attachments: [
+        {
+          filename: ctx.filename,
+          content: ctx.pdfBuffer,
+          contentType: 'application/pdf',
+        },
+      ],
+    });
+
+    if (!result?.success) {
+      return res.status(result?.statusCode || 500).json({ message: result?.message || 'Failed to send email' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `${ctx.isCreditNote ? 'Credit Note' : 'Payment Reversal'} #${ctx.documentNumber} emailed to ${recipient}.`,
+      emailId: result.emailId,
+    });
+  } catch (error) {
+    console.error('sendLedgerDocumentEmail error:', error);
+    return res.status(500).json({ message: 'Failed to send email', error: error.message });
+  }
+};
+
 module.exports = {
   recordPayment,
   reversePayment,
@@ -423,4 +689,6 @@ module.exports = {
   getCreditNotesByInvoiceId,
   getAllPayments,
   getFinancialAuditLogs,
+  downloadLedgerDocumentPdf,
+  sendLedgerDocumentEmail,
 };
