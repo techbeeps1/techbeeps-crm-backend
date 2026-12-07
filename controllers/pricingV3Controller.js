@@ -279,6 +279,30 @@ exports.createVersion = async (req, res) => {
  * PUT /api/pricing-v3/settings/version/:version
  * Update an existing pricing settings version.
  */
+const collectAuditDiffs = (oldObj, newObj, prefix = '') => {
+  const diffs = [];
+  if (!oldObj || !newObj || typeof oldObj !== 'object' || typeof newObj !== 'object') return diffs;
+  const keys = new Set([...Object.keys(oldObj), ...Object.keys(newObj)]);
+  for (const key of keys) {
+    const pathKey = prefix ? `${prefix}.${key}` : key;
+    const prevVal = oldObj[key];
+    const nextVal = newObj[key];
+    if (
+      prevVal &&
+      nextVal &&
+      typeof prevVal === 'object' &&
+      typeof nextVal === 'object' &&
+      !Array.isArray(prevVal) &&
+      !Array.isArray(nextVal)
+    ) {
+      diffs.push(...collectAuditDiffs(prevVal, nextVal, pathKey));
+    } else if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+      diffs.push({ field: pathKey, oldValue: prevVal, newValue: nextVal });
+    }
+  }
+  return diffs;
+};
+
 exports.updateVersion = async (req, res) => {
   try {
     const vNum = Number(req.params.version);
@@ -293,17 +317,43 @@ exports.updateVersion = async (req, res) => {
       });
     }
 
-    if (name) doc.name = name;
-    if (description !== undefined) doc.description = description;
-    if (startDate) doc.startDate = new Date(startDate);
+    const actorId = req.user?._id || req.user?.id || null;
+    const actorName = req.user?.username || req.user?.email || req.user?.firstName || 'Admin';
+    const auditEntries = [];
+
+    if (name && name !== doc.name) {
+      auditEntries.push({ field: 'name', oldValue: doc.name, newValue: name, changedBy: actorId, changedByName: actorName, changedAt: new Date() });
+      doc.name = name;
+    }
+    if (description !== undefined && description !== doc.description) {
+      auditEntries.push({ field: 'description', oldValue: doc.description, newValue: description, changedBy: actorId, changedByName: actorName, changedAt: new Date() });
+      doc.description = description;
+    }
+    if (startDate) {
+      const nextDate = new Date(startDate);
+      if (doc.startDate?.toISOString() !== nextDate.toISOString()) {
+        auditEntries.push({ field: 'startDate', oldValue: doc.startDate, newValue: nextDate, changedBy: actorId, changedByName: actorName, changedAt: new Date() });
+      }
+      doc.startDate = nextDate;
+    }
     if (settings && typeof settings === 'object') {
-      doc.settings = pricingEngine.deepMerge(doc.settings, settings);
+      const prevSnapshot = JSON.parse(JSON.stringify(doc.settings || {}));
+      const merged = pricingEngine.deepMerge(doc.settings, settings);
+      const settingDiffs = collectAuditDiffs(prevSnapshot, merged);
+      settingDiffs.forEach((d) => {
+        auditEntries.push({ field: d.field, oldValue: d.oldValue, newValue: d.newValue, changedBy: actorId, changedByName: actorName, changedAt: new Date() });
+      });
+      doc.settings = merged;
       doc.markModified('settings');
     }
-    if (isActive !== undefined) {
+    if (isActive !== undefined && Boolean(isActive) !== doc.isActive) {
+      auditEntries.push({ field: 'isActive', oldValue: doc.isActive, newValue: Boolean(isActive), changedBy: actorId, changedByName: actorName, changedAt: new Date() });
       doc.isActive = Boolean(isActive);
     }
-    doc.updatedBy = req.user?._id || req.user?.id;
+    if (auditEntries.length > 0) {
+      doc.auditLog = [...(doc.auditLog || []), ...auditEntries].slice(-200);
+    }
+    doc.updatedBy = actorId;
 
     await doc.save();
 

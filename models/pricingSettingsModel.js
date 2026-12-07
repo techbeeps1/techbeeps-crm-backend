@@ -41,6 +41,19 @@ const pricingSettingsSchema = new Schema({
     type: Schema.Types.ObjectId,
     ref: 'User',
   },
+  auditLog: {
+    type: [
+      {
+        field: { type: String, required: true },
+        oldValue: { type: Schema.Types.Mixed },
+        newValue: { type: Schema.Types.Mixed },
+        changedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        changedByName: { type: String, default: 'Admin' },
+        changedAt: { type: Date, default: Date.now },
+      },
+    ],
+    default: [],
+  },
 }, {
   timestamps: true,
 });
