@@ -32,7 +32,7 @@ const emailSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['QUEUED', 'SENT', 'FAILED', 'INTERCEPTED_DUPLICATE', 'BLOCKED_INVALID_VARIABLES'],
+    enum: ['QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'INTERCEPTED_DUPLICATE', 'BLOCKED_INVALID_VARIABLES'],
     default: 'SENT',
     index: true,
   },
@@ -66,6 +66,15 @@ const emailSchema = new mongoose.Schema({
     dueDate: { type: String },
   },
   errorReason: {
+    type: String,
+  },
+  deliveredAt: {
+    type: Date,
+  },
+  bouncedAt: {
+    type: Date,
+  },
+  bounceType: {
     type: String,
   },
   attachments: [{

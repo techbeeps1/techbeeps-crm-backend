@@ -231,11 +231,9 @@ function sanitizeLegalPdfHtml(html, { isNl = false, dueDate = '', serviceDate = 
   if (serviceDate && !/Service Date|Leveringsdatum|Uitvoerdatum/i.test(out)) {
     const label = isNl ? 'Leveringsdatum:' : 'Service Date:';
     const serviceLine = `<div style="margin-top:2px;"><strong>${label}</strong> ${serviceDate}</div>`;
-    if (/(Issue Date:|Factuurdatum:|Offertedatum:)[^\n<]*<\/[^>]+>/i.test(out)) {
-      out = out.replace(
-        /((?:Issue Date:|Factuurdatum:|Offertedatum:)[^\n<]*<\/[^>]+>)/i,
-        `$1${serviceLine}`
-      );
+    const issueRowRegex = /((?:<(?:div|p)[^>]*>\s*)?(?:<strong[^>]*>)?(?:Issue Date:|Factuurdatum:|Offertedatum:)(?:<\/strong>)?[^<\r\n]*(?:<\/(?:div|p)>|<br\s*\/?>))/i;
+    if (issueRowRegex.test(out)) {
+      out = out.replace(issueRowRegex, `$1${serviceLine}`);
     }
   }
 

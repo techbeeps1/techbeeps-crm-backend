@@ -276,3 +276,67 @@ exports.getEmailLogs = async (req, res) => {
         res.status(500).json({ success: false, message: 'Server error fetching email logs' });
     }
 };
+
+/**
+ * A5.1 (UM3-035): Real delivery / bounce status webhook.
+ * Marks Email as 'DELIVERED' only on confirmed delivery, or 'FAILED' on bounce/drop.
+ */
+exports.handleDeliveryStatusWebhook = async (req, res) => {
+    try {
+        const expectedSecret = process.env.EMAIL_WEBHOOK_SECRET;
+        if (expectedSecret) {
+            const providedSecret = req.headers['x-webhook-secret'] || req.query.secret;
+            if (providedSecret !== expectedSecret) {
+                return res.status(401).json({ success: false, message: 'Invalid webhook secret' });
+            }
+        } else if (!req.user || req.user.role !== 'Admin') {
+            // If no webhook secret is configured, require Admin authentication
+            return res.status(401).json({ success: false, message: 'Unauthorized: EMAIL_WEBHOOK_SECRET or Admin auth required' });
+        }
+
+        const { messageId, eventId, emailId, event, status, reason, bounceType } = req.body || {};
+        const normalizedEvent = String(event || status || '').trim().toLowerCase();
+        if (!['delivered', 'bounce', 'bounced', 'failed', 'dropped', 'spamreport'].includes(normalizedEvent)) {
+            return res.status(400).json({ success: false, message: 'Unsupported delivery event type' });
+        }
+
+        const query = emailId
+            ? { _id: emailId }
+            : eventId
+            ? { eventId }
+            : messageId
+            ? { 'deliveryResult.messageId': messageId }
+            : null;
+
+        if (!query) {
+            return res.status(400).json({ success: false, message: 'Provide messageId, eventId, or emailId' });
+        }
+
+        const emailDoc = await Email.findOne(query);
+        if (!emailDoc) {
+            return res.status(404).json({ success: false, message: 'Email log record not found' });
+        }
+
+        if (normalizedEvent === 'delivered') {
+            emailDoc.status = 'DELIVERED';
+            emailDoc.deliveredAt = new Date();
+        } else {
+            emailDoc.status = 'FAILED';
+            emailDoc.bouncedAt = new Date();
+            emailDoc.bounceType = bounceType || normalizedEvent.toUpperCase();
+            emailDoc.errorReason = reason || `Email ${normalizedEvent}`;
+        }
+        await emailDoc.save();
+
+        return res.json({
+            success: true,
+            emailId: emailDoc._id,
+            status: emailDoc.status,
+            deliveredAt: emailDoc.deliveredAt,
+            bouncedAt: emailDoc.bouncedAt,
+        });
+    } catch (error) {
+        console.error('Error in handleDeliveryStatusWebhook:', error);
+        return res.status(500).json({ success: false, message: 'Server error updating delivery status' });
+    }
+};

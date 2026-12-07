@@ -769,13 +769,32 @@ async function dispatchOutboxEmail(options = {}) {
       };
 
       const info = await transporter.sendMail(mailOptions);
-      deliveryResult = {
-        messageId: info.messageId,
-        mode: 'SMTP',
-        response: info.response,
-        timestamp: new Date(),
-      };
-      newEmail.status = 'SENT';
+      const rejectedList = Array.isArray(info.rejected) ? info.rejected.map((r) => String(r).toLowerCase()) : [];
+      const isRecipientRejected =
+        rejectedList.includes(recipient.toLowerCase()) ||
+        (Array.isArray(info.accepted) && info.accepted.length === 0 && rejectedList.length > 0);
+
+      if (isRecipientRejected) {
+        newEmail.status = 'FAILED';
+        newEmail.bouncedAt = new Date();
+        newEmail.bounceType = 'SMTP_REJECTED';
+        newEmail.errorReason = `SMTP recipient rejected/bounced: ${rejectedList.join(', ')}`;
+        deliveryResult = {
+          messageId: info.messageId || 'REJECTED',
+          mode: 'SMTP',
+          response: newEmail.errorReason,
+          timestamp: new Date(),
+        };
+      } else {
+        deliveryResult = {
+          messageId: info.messageId,
+          mode: 'SMTP',
+          response: info.response,
+          timestamp: new Date(),
+        };
+        // Remains 'SENT' (handed off to SMTP) until provider confirms 'DELIVERED' or reports bounce -> 'FAILED'
+        newEmail.status = 'SENT';
+      }
       newEmail.deliveryResult = deliveryResult;
 
       // Also copy to staging mail sink for live inspection
