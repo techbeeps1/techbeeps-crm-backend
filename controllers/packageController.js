@@ -22,6 +22,9 @@ exports.getAllPackages = async (req, res) => {
     if (includeJobSpecific !== 'true' && includeJobSpecific !== true) {
         filter.isJobSpecific = { $ne: true };
     }
+    if (req.query.includeArchived !== 'true' && req.query.includeArchived !== true) {
+        filter.isArchived = { $ne: true };
+    }
 
     if (type) {
         if (type === 'Manual/No job') {

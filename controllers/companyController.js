@@ -159,8 +159,8 @@ exports.saveCompanyDetails = async (req, res) => {
       logoUrl,
     } = req.body;
 
-    const resolvedKvk = kvkNumber !== undefined ? kvkNumber : (companyRegNumber !== undefined ? companyRegNumber : '');
-    const resolvedBtw = btwNumber !== undefined ? btwNumber : (companyVatNumber !== undefined ? companyVatNumber : (companyTaxNumber !== undefined ? companyTaxNumber : ''));
+    const resolvedKvk = companyRegNumber !== undefined ? companyRegNumber : (kvkNumber !== undefined ? kvkNumber : '');
+    const resolvedBtw = companyVatNumber !== undefined ? companyVatNumber : (companyTaxNumber !== undefined ? companyTaxNumber : (btwNumber !== undefined ? btwNumber : ''));
     const resolvedPostalCode = companyPostalCode !== undefined ? companyPostalCode : (postcode !== undefined ? postcode : '');
     const resolvedBank = bankName !== undefined ? bankName : '';
     const resolvedIban = iban !== undefined ? iban : '';

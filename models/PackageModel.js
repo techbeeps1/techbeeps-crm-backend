@@ -19,6 +19,7 @@ const PackageSchema = new mongoose.Schema({
     Storage: { type: dynamicSchema, default: {} }, 
     appointment: { type: dynamicSchema, default: {} },
     isJobSpecific: { type: Boolean, default: false, index: true },
+    isArchived: { type: Boolean, default: false, index: true },
     jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'jobSchedule', default: null }
 }, { strict: false }); 
 
