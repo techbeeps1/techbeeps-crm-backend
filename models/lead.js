@@ -111,4 +111,7 @@ leadSchema.pre('save', async function () {
     }
 });
 
+const { applySoftDeleteSchema } = require('../utils/softDeleteUtil');
+applySoftDeleteSchema(leadSchema);
+
 module.exports = mongoose.model('Lead', leadSchema);

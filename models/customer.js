@@ -90,4 +90,7 @@ customerSchema.pre('save', async function () {
   }
 });
 
+const { applySoftDeleteSchema } = require('../utils/softDeleteUtil');
+applySoftDeleteSchema(customerSchema);
+
 module.exports = mongoose.model('Customer', customerSchema);

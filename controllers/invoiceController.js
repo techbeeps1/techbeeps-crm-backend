@@ -367,8 +367,9 @@ exports.updateInvoice = async (req, res) => {
 };
 
 exports.invoiceList = async (req, res) => {
+  const { activeFilter } = require('../utils/softDeleteUtil');
   const { type, customer } = req.query;  // Destructure type and customer from query
-  const filter = {};
+  const filter = activeFilter();
   if (type) {
     filter.Type = type;
   }
@@ -376,7 +377,42 @@ exports.invoiceList = async (req, res) => {
     filter.customer = customer;
   }
   try {
-    const invoiceList = await Invoice.find(filter).populate('customer','firstName lastName').populate('contactPerson', 'username').sort({ createdAt: -1 });
+    const isPaged = req.query.page !== undefined || req.query.limit !== undefined || req.query.pageSize !== undefined;
+    const page = isPaged ? Math.max(1, parseInt(req.query.page, 10) || 1) : 1;
+    const limit = isPaged ? Math.min(200, Math.max(1, parseInt(req.query.limit || req.query.pageSize, 10) || 50)) : 0;
+
+    if (isPaged) {
+      const search = String(req.query.search || '').trim();
+      if (search) {
+        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, 'i');
+        const orClauses = [
+          { invoiceNumber: regex },
+          { title: regex },
+          { Status: regex },
+          { Type: regex },
+        ];
+        const Customer = require('../models/customer');
+        const matchedCustomers = await Customer.find({
+          $or: [{ firstName: regex }, { lastName: regex }, { companyName: regex }, { email: regex }],
+        }).select('_id');
+        if (matchedCustomers.length > 0) {
+          orClauses.push({ customer: { $in: matchedCustomers.map((c) => c._id) } });
+        }
+        filter.$or = orClauses;
+      }
+    }
+
+    const totalInvoices = isPaged ? await Invoice.countDocuments(filter) : 0;
+    let query = Invoice.find(filter)
+      .populate('customer', 'firstName lastName')
+      .populate('contactPerson', 'username')
+      .sort({ createdAt: -1 });
+    if (isPaged) {
+      query = query.skip((page - 1) * limit).limit(limit);
+    }
+
+    const invoiceList = await query;
     const { roundToCents } = require('../utils/financialLedger');
     const { formatDutchDate } = require('../utils/statutoryInvoice');
     const enrichedList = invoiceList.map(inv => {
@@ -396,6 +432,17 @@ exports.invoiceList = async (req, res) => {
       }
       return invObj;
     });
+
+    if (isPaged) {
+      return res.json({
+        invoiceData: enrichedList,
+        totalInvoices,
+        currentPage: page,
+        totalPages: Math.max(1, Math.ceil(totalInvoices / limit)),
+        pageSize: limit,
+      });
+    }
+
     res.json({
       invoiceData: enrichedList,
     });
@@ -457,7 +504,8 @@ exports.invoiceDetail = async (req, res) => {
 
 exports.invoiceCount = async (req, res) => {
   try {
-    const totalInvoice = await Invoice.countDocuments();
+    const { activeFilter } = require('../utils/softDeleteUtil');
+    const totalInvoice = await Invoice.countDocuments(activeFilter());
     res.json({ totalInvoice });
   } catch (err) {
     console.error(err);
@@ -503,13 +551,12 @@ exports.deleteInvoice = async (req, res) => {
       });
     }
 
-    const DeleteData = await Invoice.findOneAndDelete(
-      { _id: dataCheck._id },
-      req.body
-    );
+    const { softDeleteById } = require('../utils/softDeleteUtil');
+    const actorId = req.user?._id || req.user?.id || req.user?.userId || null;
+    const DeleteData = await softDeleteById(Invoice, dataCheck._id, actorId);
     res.status(200).send({
       status: true,
-      msg: "DATA is successfully deleted",
+      msg: "Invoice moved to trash (soft-deleted)",
       data: DeleteData,
     });
   } catch (err) {

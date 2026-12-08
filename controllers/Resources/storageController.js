@@ -58,8 +58,9 @@ exports.createStorage = async (req, res) => {
 
 exports.getAllStorages = async (req, res) => {
     try {
+        const { activeFilter } = require('../../utils/softDeleteUtil');
         const { customer } = req.query;
-        let filter = {}
+        let filter = activeFilter();
         if (customer) {
             filter.customer = customer;
         }
@@ -355,7 +356,9 @@ exports.loadingUnloading = async (req, res) => {
 exports.deleteStorage = async (req, res) => {
     try {
         const { id } = req.params;
-        const deletedStorage = await Storage.findByIdAndDelete(id);
+        const { softDeleteById } = require('../../utils/softDeleteUtil');
+        const actorId = req.user?._id || req.user?.id || req.user?.userId || null;
+        const deletedStorage = await softDeleteById(Storage, id, actorId);
 
         if (!deletedStorage) {
             return res.status(404).json({
@@ -366,7 +369,7 @@ exports.deleteStorage = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            message: 'Storage deleted successfully',
+            message: 'Storage moved to trash (soft-deleted)',
         });
     } catch (error) {
         console.error('Error deleting storage:', error);

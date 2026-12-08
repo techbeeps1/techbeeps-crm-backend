@@ -181,4 +181,7 @@ invoiceSchema.pre('save', async function () {
 
 
 
+const { applySoftDeleteSchema } = require('../utils/softDeleteUtil');
+applySoftDeleteSchema(invoiceSchema);
+
 module.exports = mongoose.model("Invoice", invoiceSchema);

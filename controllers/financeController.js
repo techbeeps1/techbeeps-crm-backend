@@ -580,14 +580,61 @@ exports.financeDetail = async (req, res) => {
 
 exports.financeList = async (req, res) => {
   try {
+    const { activeFilter } = require('../utils/softDeleteUtil');
     let { job, customer } = req.query;
-    const filter = {};
+    const filter = activeFilter();
     if (job && job !== 'undefined' && job !== 'null' && job.trim() !== '') {
       filter.job = job;
     }
     if (customer && customer !== 'undefined' && customer !== 'null' && customer.trim() !== '') {
       filter.customer = customer;
     }
+
+    if (req.query.page !== undefined || req.query.limit !== undefined || req.query.pageSize !== undefined) {
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || req.query.pageSize, 10) || 50));
+      const search = String(req.query.search || '').trim();
+      const status = String(req.query.status || '').trim();
+
+      if (status && status.toUpperCase() !== 'ALL') {
+        filter.status = new RegExp(`^${status.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      }
+      if (search) {
+        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, 'i');
+        const orClauses = [
+          { quoteNumber: regex },
+          { title: regex },
+          { status: regex },
+          { customerName: regex },
+        ];
+        const Customer = require('../models/customer');
+        const matchedCustomers = await Customer.find({
+          $or: [{ firstName: regex }, { lastName: regex }, { companyName: regex }, { email: regex }],
+        }).select('_id');
+        if (matchedCustomers.length > 0) {
+          orClauses.push({ customer: { $in: matchedCustomers.map((c) => c._id) } });
+        }
+        filter.$or = orClauses;
+      }
+
+      const totalFinances = await Finance.countDocuments(filter);
+      const financeList = await Finance.find(filter)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate('customer', 'firstName lastName')
+        .populate('contactPerson', 'username');
+
+      return res.json({
+        financeData: financeList,
+        totalFinances,
+        currentPage: page,
+        totalPages: Math.max(1, Math.ceil(totalFinances / limit)),
+        pageSize: limit,
+      });
+    }
+
     const financeList = await Finance.find(filter)
       .sort({ createdAt: -1 })
       .populate('customer', 'firstName lastName')
@@ -603,7 +650,8 @@ exports.financeList = async (req, res) => {
 
 exports.financeCount = async (req, res) => {
   try {
-    const totalFinance = await Finance.countDocuments();
+    const { activeFilter } = require('../utils/softDeleteUtil');
+    const totalFinance = await Finance.countDocuments(activeFilter());
     res.json({ totalFinance });
   } catch (err) {
     console.error(err);
@@ -626,15 +674,14 @@ exports.deleteFinance = async (req, res) => {
     const financeId = req.params.financeId;
     const dataCheck = await Finance.findById(financeId);
     if (dataCheck) {
-      const DeleteData = await Finance.findOneAndDelete(
-        { _id: dataCheck._id },
-        req.body
-      );
+      const { softDeleteById } = require('../utils/softDeleteUtil');
+      const actorId = req.user?._id || req.user?.id || req.user?.userId || null;
+      const DeleteData = await softDeleteById(Finance, dataCheck._id, actorId);
       res
         .status(200)
         .send({
           status: true,
-          msg: "DATA is successfully deleted",
+          msg: "Quotation moved to trash (soft-deleted)",
           data: DeleteData,
         });
     } else {

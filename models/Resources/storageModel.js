@@ -74,4 +74,7 @@ const storageSchema = new mongoose.Schema(
     { timestamps: true } // Adds createdAt and updatedAt automatically
 );
 
+const { applySoftDeleteSchema } = require('../../utils/softDeleteUtil');
+applySoftDeleteSchema(storageSchema);
+
 module.exports = mongoose.model('Storage', storageSchema);

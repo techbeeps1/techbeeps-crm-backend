@@ -192,6 +192,7 @@ const availabilityRoutes = require("./routes/availabilityRoutes");
 const hoursRoutes = require("./routes/hoursRoutes");
 const declarationRoutes = require("./routes/declarationRoutes");
 const damageClaimRoutes = require("./routes/damageClaimRoutes");
+const trashRoutes = require("./routes/trashRoutes");
 const authMiddleware = require("./middlewares/authMiddlerware");
 
 
@@ -262,6 +263,7 @@ server.use("/finance", financeRoutes);
 server.use("/leads", authMiddleware, leadRoutes);
 
 server.use("/api", uploadDocumentRoutes);
+server.use("/api/admin/trash", trashRoutes);
 
 server.use("/api", logCommunicationRoutes);
 server.use("/api", jobScheduleRoutes);

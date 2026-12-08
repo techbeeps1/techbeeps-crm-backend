@@ -218,31 +218,66 @@ exports.createLead = async (req, res) => {
 
 exports.leadList = async (req, res) => {
   try {
-    const totalLeads = await Lead.countDocuments();
+    const { activeFilter } = require('../utils/softDeleteUtil');
+    const baseFilter = activeFilter();
+    const totalLeads = await Lead.countDocuments(baseFilter);
 
     // If pagination is explicitly requested
-    if (req.query.page || req.query.pageSize) {
-      const page = parseInt(req.query.page) || 1;
-      const pageSize = parseInt(req.query.pageSize) || 10;
+    if (req.query.page !== undefined || req.query.pageSize !== undefined || req.query.limit !== undefined) {
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const pageSize = Math.min(200, Math.max(1, parseInt(req.query.limit || req.query.pageSize, 10) || 50));
       const sortField = req.query.sortField || 'leadIndex';
       const sortOrder = req.query.sortOrder === 'asc' ? 1 : -1;
+      const search = String(req.query.search || '').trim();
+      const status = String(req.query.status || '').trim();
+      const pagedFilter = { ...baseFilter };
 
-      const leadList = await Lead.find()
+      if (status && status.toUpperCase() !== 'ALL') {
+        const sf = status.toUpperCase();
+        if (sf === 'PIPELINE' || sf === 'ACTIVE') {
+          pagedFilter.status = { $nin: ['Converted', 'converted', 'Lost', 'lost', 'Rejected', 'rejected', 'Not Interested'] };
+        } else {
+          pagedFilter.status = new RegExp(`^${status.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+        }
+      }
+
+      if (search) {
+        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, 'i');
+        const orClauses = [
+          { firstName: regex },
+          { lastName: regex },
+          { companyName: regex },
+          { email: regex },
+          { contact: regex },
+          { phone: regex },
+          { mobile: regex },
+          { status: regex },
+        ];
+        if (/^\d+$/.test(search)) {
+          orClauses.push({ leadIndex: Number(search) });
+        }
+        pagedFilter.$or = orClauses;
+      }
+
+      const filteredTotal = await Lead.countDocuments(pagedFilter);
+      const leadList = await Lead.find(pagedFilter)
         .sort({ [sortField]: sortOrder })
         .skip((page - 1) * pageSize)
         .limit(pageSize);
 
       return res.json({
         success: true,
-        totalLeads: totalLeads,
+        totalLeads: filteredTotal,
         currentPage: page,
-        totalPages: Math.ceil(totalLeads / pageSize),
+        totalPages: Math.max(1, Math.ceil(filteredTotal / pageSize)),
+        pageSize,
         leads: leadList,
       });
     }
 
     // Default: return all leads sorted newest first
-    const leadList = await Lead.find().sort({ leadIndex: -1, createdAt: -1 });
+    const leadList = await Lead.find(baseFilter).sort({ leadIndex: -1, createdAt: -1 });
 
     return res.json({
       success: true,
@@ -260,7 +295,9 @@ exports.leadList = async (req, res) => {
 exports.deleteLead = async (req, res) => {
   try {
     const { id } = req.params;
-    const deletedLead = await Lead.findByIdAndDelete(id);
+    const { softDeleteById } = require('../utils/softDeleteUtil');
+    const actorId = req.user?._id || req.user?.id || req.user?.userId || null;
+    const deletedLead = await softDeleteById(Lead, id, actorId);
 
     if (!deletedLead) {
       return res.status(404).json({

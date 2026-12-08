@@ -196,6 +196,9 @@ financeSchema.pre('save', async function () {
   }
 });
 
+const { applySoftDeleteSchema } = require('../utils/softDeleteUtil');
+applySoftDeleteSchema(financeSchema);
+
 module.exports = mongoose.model("Finance", financeSchema);
 
 

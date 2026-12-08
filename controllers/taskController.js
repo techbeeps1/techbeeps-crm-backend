@@ -173,7 +173,8 @@ exports.getTasks = async (req, res) => {
             filter.$and.push({ $or: assignmentConditions });
         }
 
-        const tasks = await Task.find(filter)
+        const { activeFilter } = require('../utils/softDeleteUtil');
+        const tasks = await Task.find(activeFilter(filter))
             .populate({
                 path: 'customer',
                 populate: {
@@ -261,15 +262,17 @@ exports.updateTask = async (req, res) => {
     }
 };
 
-// Delete a task
+// Delete a task (soft-delete)
 exports.deleteTask = async (req, res) => {
     try {
         const { id } = req.params;
-        const deletedTask = await Task.findByIdAndDelete(id);
+        const { softDeleteById } = require('../utils/softDeleteUtil');
+        const actorId = req.user?._id || req.user?.id || req.user?.userId || null;
+        const deletedTask = await softDeleteById(Task, id, actorId);
         if (!deletedTask) {
             return res.status(404).json({ message: 'Task not found' });
         }
-        res.status(200).json({ message: 'Task deleted successfully' });
+        res.status(200).json({ message: 'Task moved to trash (soft-deleted)' });
     } catch (error) {
         res.status(400).json({ message: 'Error deleting task', error: error.message });
     }

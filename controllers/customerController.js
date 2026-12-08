@@ -141,12 +141,53 @@ exports.updateAddress = async (req, res) => {
 
 exports.customerList = async (req, res) => {
   try {
+    const { activeFilter } = require('../utils/softDeleteUtil');
     const typeFilter = req.query.type; // Get the type filter from query params
-    const filter = {};
-    if (typeFilter) {
-      filter.type = typeFilter;
+    const baseFilter = activeFilter(typeFilter ? { type: typeFilter } : {});
+
+    if (req.query.page !== undefined || req.query.limit !== undefined || req.query.pageSize !== undefined) {
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || req.query.pageSize, 10) || 50));
+      const search = String(req.query.search || '').trim();
+      const filter = { ...baseFilter };
+
+      if (search) {
+        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, 'i');
+        const orClauses = [
+          { firstName: regex },
+          { lastName: regex },
+          { fullName: regex },
+          { companyName: regex },
+          { email: regex },
+          { contact: regex },
+          { mobile: regex },
+        ];
+        if (/^\d+$/.test(search)) {
+          orClauses.push({ customerIndex: Number(search) });
+        }
+        filter.$or = orClauses;
+      }
+
+      const sortField = req.query.sortField || 'customerIndex';
+      const sortOrder = req.query.sortOrder === 'asc' ? 1 : -1;
+      const totalCustomers = await Customer.countDocuments(filter);
+      const customersList = await Customer.find(filter)
+        .populate('address', 'country')
+        .sort({ [sortField]: sortOrder })
+        .skip((page - 1) * limit)
+        .limit(limit);
+
+      return res.json({
+        customers: customersList,
+        totalCustomers,
+        currentPage: page,
+        totalPages: Math.max(1, Math.ceil(totalCustomers / limit)),
+        pageSize: limit,
+      });
     }
-    const customersList = await Customer.find(filter).populate('address', 'country').sort({ customerIndex: 1 });
+
+    const customersList = await Customer.find(baseFilter).populate('address', 'country').sort({ customerIndex: 1 });
     res.json({
       customers: customersList,
     });
@@ -159,7 +200,8 @@ exports.customerList = async (req, res) => {
 
 exports.customerCount = async (req, res) => {
   try {
-    const totalCustomers = await Customer.countDocuments();
+    const { activeFilter } = require('../utils/softDeleteUtil');
+    const totalCustomers = await Customer.countDocuments(activeFilter());
     res.json({ totalCustomers });
   } catch (err) {
     console.error(err);
@@ -207,11 +249,12 @@ exports.deleteCustomer = async (req, res) => {
         });
       }
 
-      await Address.findByIdAndDelete(dataCheck.address);
-      const DeleteData = await Customer.findOneAndDelete({ _id: dataCheck._id });
+      const { softDeleteById } = require('../utils/softDeleteUtil');
+      const actorId = req.user?._id || req.user?.id || req.user?.userId || null;
+      await softDeleteById(Customer, dataCheck._id, actorId);
       res.status(200).send({
         status: true,
-        msg: "DATA is successfully deleted",
+        msg: "Customer moved to trash (soft-deleted)",
       });
     } else {
       return res

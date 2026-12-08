@@ -45,5 +45,8 @@ const taskSchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
+const { applySoftDeleteSchema } = require('../utils/softDeleteUtil');
+applySoftDeleteSchema(taskSchema);
+
 const Task = mongoose.model('Task', taskSchema);
 module.exports = Task;
