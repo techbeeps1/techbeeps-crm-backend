@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const customerController = require('../controllers/customerController');
+const { authMiddleware } = require('../middlewares/authMiddlerware');
 
 router.post('/customeradd', customerController.customer);
 router.get('/customerList', customerController.customerList);
@@ -12,6 +13,7 @@ router.get('/address/:Id', customerController.getHeadAddress);
 
 router.post('/customerdetial', customerController.CustomerDetail)
 router.delete('/deleteCustomer/:customerId', customerController.deleteCustomer);
+router.post('/anonymise/:customerId', authMiddleware, customerController.anonymiseCustomer);
 router.put('/editCustomer/:customerId', customerController.editCustomer);
 
 router.get('/searchedCustomer', customerController.searchedCustomer);

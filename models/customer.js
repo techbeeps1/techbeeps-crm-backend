@@ -69,6 +69,9 @@ const customerSchema = new mongoose.Schema({
     default: 'Active',
     enum: ['Active', 'Inactive', 'Suspended'],
   },
+  gdprAnonymised: { type: Boolean, default: false },
+  anonymisedAt: { type: Date, default: null },
+  anonymisedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   address: [{
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Address',

@@ -269,6 +269,70 @@ exports.deleteCustomer = async (req, res) => {
   }
 };
 
+// P01: Real GDPR Anonymisation (Admin only) - scrubs PII while preserving relational links for statutory accounting
+exports.anonymiseCustomer = async (req, res) => {
+  try {
+    if (!req.user || String(req.user.role || '').toLowerCase() !== 'admin') {
+      return res.status(403).json({ status: false, msg: 'Admin access required to anonymise customer data.' });
+    }
+
+    const { customerId } = req.params;
+    const customer = await Customer.findById(customerId);
+    if (!customer) {
+      return res.status(404).json({ status: false, msg: 'Customer not found.' });
+    }
+
+    if (customer.gdprAnonymised) {
+      return res.status(200).json({
+        status: true,
+        msg: 'Customer is already GDPR anonymised.',
+        customer,
+      });
+    }
+
+    const actorId = req.user._id || req.user.id || req.user.userId || null;
+    customer.salutation = '';
+    customer.firstName = 'Anonymised';
+    customer.lastName = 'Customer';
+    customer.companyName = '';
+    customer.gender = '';
+    customer.email = `anonymised-${customer._id}@redacted.local`;
+    customer.contact = undefined;
+    customer.mobile = undefined;
+    customer.taal = '';
+    customer.findUs = '';
+    customer.contacts = [];
+    customer.status = 'Inactive';
+    customer.gdprAnonymised = true;
+    customer.anonymisedAt = new Date();
+    customer.anonymisedBy = actorId;
+    await customer.save();
+
+    if (Array.isArray(customer.address) && customer.address.length > 0) {
+      await Address.updateMany(
+        { _id: { $in: customer.address } },
+        {
+          $set: {
+            street: 'Redacted',
+            houseNumber: '',
+            addition: '',
+            postcode: '',
+          },
+        }
+      );
+    }
+
+    return res.status(200).json({
+      status: true,
+      msg: 'Customer personal data anonymised (GDPR). Financial & job records preserved.',
+      customer,
+    });
+  } catch (err) {
+    console.error('[anonymiseCustomer error]', err);
+    return res.status(500).json({ status: false, msg: 'Failed to anonymise customer.' });
+  }
+};
+
 exports.editCustomer = async (req, res) => {
   try {
     const customerId = req.params.customerId || req.body._id;

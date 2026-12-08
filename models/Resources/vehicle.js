@@ -21,7 +21,8 @@ const VehicleSchema = new mongoose.Schema({
   name: { type: String},
   pricePerKilometer: { type: Number },
   pricePerHour: { type: Number },
-  licensePlate: { type: String },
+  licensePlate: { type: String, trim: true, uppercase: true },
+  licensePlateNormalized: { type: String, trim: true, uppercase: true },
   model: { type: String},
   fuelType: { type: String},
   transmissionType: { type: String},
@@ -37,5 +38,13 @@ const VehicleSchema = new mongoose.Schema({
   maintenance: { type: MaintenanceSchema },
   fuelCard: { type: FuelCardSchema},
 }, { timestamps: true });
+
+VehicleSchema.index(
+  { licensePlateNormalized: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { licensePlateNormalized: { $type: 'string', $gt: '' } },
+  }
+);
 
 module.exports = mongoose.model('Vehicle', VehicleSchema);
