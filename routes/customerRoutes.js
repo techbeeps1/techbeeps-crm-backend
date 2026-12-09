@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const customerController = require('../controllers/customerController');
-const { authMiddleware } = require('../middlewares/authMiddlerware');
+const authMiddleware = require('../middlewares/authMiddlerware');
 
 router.post('/customeradd', customerController.customer);
 router.get('/customerList', customerController.customerList);
