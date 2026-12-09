@@ -471,11 +471,12 @@ async function renderLedgerHtmlToPdfBuffer(htmlContent) {
     browser = await puppeteer.launch(launchOptions);
     const page = await browser.newPage();
     await page.setContent(htmlContent, { waitUntil: 'networkidle0' });
-    return await page.pdf({
+    const pdfData = await page.pdf({
       format: 'A4',
       printBackground: true,
       margin: { top: '16mm', right: '16mm', bottom: '16mm', left: '16mm' },
     });
+    return Buffer.from(pdfData);
   } finally {
     if (browser) await browser.close();
   }
@@ -627,12 +628,13 @@ const downloadLedgerDocumentPdf = async (req, res) => {
     if (ctx.errorStatus) {
       return res.status(ctx.errorStatus).json({ message: ctx.errorMessage });
     }
+    const pdfBuffer = Buffer.isBuffer(ctx.pdfBuffer) ? ctx.pdfBuffer : Buffer.from(ctx.pdfBuffer);
     res.set({
       'Content-Type': 'application/pdf',
       'Content-Disposition': `attachment; filename="${ctx.filename}"`,
-      'Content-Length': ctx.pdfBuffer.length,
+      'Content-Length': pdfBuffer.length,
     });
-    return res.send(ctx.pdfBuffer);
+    return res.end(pdfBuffer);
   } catch (error) {
     console.error('downloadLedgerDocumentPdf error:', error);
     return res.status(500).json({ message: 'Failed to generate PDF', error: error.message });

@@ -6,6 +6,21 @@ const leadSchema = new mongoose.Schema({
         type: String,
         default: 'Individual',
     },
+    companyName: {
+        type: String,
+        trim: true,
+        default: '',
+    },
+    kvkNumber: {
+        type: String,
+        trim: true,
+        default: '',
+    },
+    vatNumber: {
+        type: String,
+        trim: true,
+        default: '',
+    },
     firstName: {
         type: String,
         required: true,

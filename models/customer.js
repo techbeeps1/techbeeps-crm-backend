@@ -43,6 +43,8 @@ const customerSchema = new mongoose.Schema({
     index: true,
   },
   companyName: { type: String, trim: true },
+  kvkNumber: { type: String, trim: true, default: '' },
+  vatNumber: { type: String, trim: true, default: '' },
   contacts: [{
     salutation: { type: String },
     firstName: { type: String },

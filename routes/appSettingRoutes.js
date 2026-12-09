@@ -67,6 +67,7 @@ router.post('/save-settings', authMiddleware, roleMiddleware('Admin'), async (re
             currencySymbol,
             currencyPosition,
             currencyDecimals,
+            defaultVatBasis,
             emailTemplates,
             standardPrice
         } = req.body;
@@ -87,6 +88,9 @@ router.post('/save-settings', authMiddleware, roleMiddleware('Admin'), async (re
         if (currencySymbol !== undefined) appSettings.currencySymbol = currencySymbol;
         if (currencyPosition !== undefined) appSettings.currencyPosition = currencyPosition;
         if (currencyDecimals !== undefined) appSettings.currencyDecimals = Number(currencyDecimals);
+        if (defaultVatBasis === 'inclusive' || defaultVatBasis === 'exclusive') {
+            appSettings.defaultVatBasis = defaultVatBasis;
+        }
         if (emailTemplates !== undefined) appSettings.emailTemplates = emailTemplates;
         if (standardPrice !== undefined) appSettings.standardPrice = standardPrice;
 

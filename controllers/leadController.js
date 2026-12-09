@@ -17,6 +17,10 @@ function buildEmailMatchFilter(normEmail) {
   };
 }
 
+function isValidDutchPostcode(pc) {
+  return /^[1-9][0-9]{3}\s?[A-Za-z]{2}$/.test(String(pc || '').trim());
+}
+
 function formatDutchPostcode(pc) {
   if (!pc) return '';
   const clean = String(pc).trim().toUpperCase();
@@ -114,7 +118,14 @@ exports.createLead = async (req, res) => {
       leadData.mobile = normalizePhoneNumber(leadData.mobile);
     }
 
-    if (leadData.postcode) {
+    if (leadData.postcode !== undefined && String(leadData.postcode).trim() !== '') {
+      if (!isValidDutchPostcode(leadData.postcode)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please enter a valid Dutch postcode (e.g. 1234 AB).',
+          error: 'Please enter a valid Dutch postcode (e.g. 1234 AB).',
+        });
+      }
       leadData.postcode = formatDutchPostcode(leadData.postcode);
     }
 
@@ -136,6 +147,16 @@ exports.createLead = async (req, res) => {
         success: false,
         message: "Missing required fields (First Name, Last Name, and Email are required)",
         error: "Missing required fields (First Name, Last Name, and Email are required)",
+      });
+    }
+    if (
+      (leadData.typeOfCustomer === 'Commercial' || leadData.typeOfCustomer === 'Commerical') &&
+      (!leadData.companyName || !String(leadData.companyName).trim())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Company Name is required for Commercial leads",
+        error: "Company Name is required for Commercial leads",
       });
     }
 
@@ -479,13 +500,19 @@ exports.convertAsCustomer = async (req, res) => {
     }
 
     // Create Head Address record
+    const resolvedPostcode = data.postcode || lead.postcode;
+    const resolvedCountry =
+      data.country ||
+      lead.country ||
+      (isValidDutchPostcode(resolvedPostcode) ? 'Netherlands' : '');
     const addressData = {
       ...data,
       addressType: "head",
       city: data.city || lead.city,
-      postcode: data.postcode || lead.postcode,
+      postcode: resolvedPostcode,
       street: data.street || lead.street,
       houseNumber: data.houseNumber || lead.houseNumber,
+      country: resolvedCountry,
     };
     const newAddress = new Address(addressData);
     const savedAddress = await newAddress.save();
@@ -493,6 +520,9 @@ exports.convertAsCustomer = async (req, res) => {
     // Create Customer record
     const customerData = {
       ...data,
+      companyName: data.companyName ?? lead.companyName ?? '',
+      kvkNumber: data.kvkNumber ?? lead.kvkNumber ?? '',
+      vatNumber: data.vatNumber ?? lead.vatNumber ?? '',
       firstName: data.firstName || lead.firstName,
       lastName: data.lastName || lead.lastName,
       email: targetEmail,

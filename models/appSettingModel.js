@@ -42,6 +42,7 @@ const appSettingsSchema = new Schema({
     currencySymbol: { type: String, default: '€' },
     currencyPosition: { type: String, default: 'before' },
     currencyDecimals: { type: Number, default: 2 },
+    defaultVatBasis: { type: String, enum: ['inclusive', 'exclusive'], default: 'exclusive' },
     emailTemplates: emailTemplateSchema,
     standardPrice: standardPriceSchema
 }, { timestamps: true });
