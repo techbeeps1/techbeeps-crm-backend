@@ -42,6 +42,16 @@ exports.jobSchedule = async (req, res) => {
     if (!customerExists) {
       return res.status(404).json({ message: 'Customer not found' });
     }
+    if (
+      customerExists.status === 'Inactive' ||
+      customerExists.status === 'Suspended' ||
+      customerExists.isDeleted ||
+      customerExists.gdprAnonymised
+    ) {
+      return res.status(400).json({
+        message: 'Cannot create a job or valuation for an archived or inactive customer.',
+      });
+    }
     const packageExists = await Package.findById(package);
     if (!packageExists) {
       return res.status(404).json({ message: 'Package not found' });
@@ -215,11 +225,38 @@ exports.transitionJobStatus = async (req, res) => {
       await jobSchedule.save();
     }
 
+    let openInvoices = [];
+    if (transitionCheck.normTarget === 'CANCELLED') {
+      const Invoice = require('../models/invoice');
+      const { activeFilter } = require('../utils/softDeleteUtil');
+      const linkedInvs = await Invoice.find(
+        activeFilter({
+          $or: [
+            { _id: { $in: jobSchedule.invoice || [] } },
+            { job: id },
+          ],
+          Status: { $nin: ['Draft', 'draft', 'Cancelled', 'cancelled', 'Void', 'void'] },
+        })
+      ).select('_id index Status total paid credited balanceDue');
+      openInvoices = linkedInvs
+        .map((inv) => {
+          const total = Number(inv.total) || 0;
+          const paid = Number(inv.paid) || 0;
+          const credited = Number(inv.credited) || 0;
+          const bal = (inv.balanceDue !== undefined && !isNaN(Number(inv.balanceDue)))
+            ? Math.max(0, Number(inv.balanceDue))
+            : Math.max(0, Number((total - paid - credited).toFixed(2)));
+          return { _id: inv._id, index: inv.index, Status: inv.Status, balanceDue: bal };
+        })
+        .filter((inv) => inv.balanceDue > 0.005);
+    }
+
     return res.status(200).json({
       success: true,
       message: `Job #${jobSchedule.index || ''} status transitioned to ${transitionCheck.normTarget}`,
       status: jobSchedule.status,
       statusHistory: jobSchedule.statusHistory,
+      openInvoices,
     });
   } catch (error) {
     console.error('Error transitioning job status:', error);

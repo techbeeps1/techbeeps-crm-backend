@@ -32,7 +32,7 @@ const recordPayment = async (req, res) => {
         console.log(`[Idempotency] Returning existing payment ${existingByKey._id} for key ${idempotencyKey}`);
         const currentBalance = await calculateInvoiceBalance(invoice);
         return res.status(200).json({
-          message: 'Payment already recorded (idempotent replay)',
+          message: 'This payment has already been recorded.',
           payment: existingByKey,
           balanceInfo: currentBalance,
         });
@@ -52,7 +52,7 @@ const recordPayment = async (req, res) => {
         console.log(`[PaymentDebounce] Rapid duplicate click intercepted. Returning existing payment ${duplicateRecent._id}`);
         const currentBalance = await calculateInvoiceBalance(invoice);
         return res.status(200).json({
-          message: 'Payment already recorded (debounced)',
+          message: 'This payment was just recorded.',
           payment: duplicateRecent,
           balanceInfo: currentBalance,
         });
@@ -62,8 +62,13 @@ const recordPayment = async (req, res) => {
     // 3. Server Overpayment Guard
     const balanceInfoBefore = await calculateInvoiceBalance(invoice);
     if (cleanAmount > balanceInfoBefore.balanceDue + 0.005) {
+      const openFormatted = balanceInfoBefore.balanceDue.toFixed(2).replace('.', ',');
+      const enteredFormatted = cleanAmount.toFixed(2).replace('.', ',');
+      const friendlyMsg = balanceInfoBefore.balanceDue <= 0
+        ? 'This invoice is already fully paid or credited (open balance: €0,00).'
+        : `The payment amount (€${enteredFormatted}) is higher than the open balance (€${openFormatted}). Please enter €${openFormatted} or less.`;
       return res.status(400).json({
-        message: `Payment of €${cleanAmount.toFixed(2)} exceeds the remaining balance due of €${balanceInfoBefore.balanceDue.toFixed(2)}.`,
+        message: friendlyMsg,
         remainingBalance: balanceInfoBefore.balanceDue,
       });
     }
@@ -265,8 +270,13 @@ const issueCreditNote = async (req, res) => {
 
     const balanceInfoBefore = await calculateInvoiceBalance(invoice);
     if (cleanAmount > balanceInfoBefore.balanceDue + 0.005) {
+      const openFormatted = balanceInfoBefore.balanceDue.toFixed(2).replace('.', ',');
+      const enteredFormatted = cleanAmount.toFixed(2).replace('.', ',');
+      const friendlyMsg = balanceInfoBefore.balanceDue <= 0
+        ? 'This invoice has no remaining open balance to credit (€0,00).'
+        : `The credit note amount (€${enteredFormatted}) is higher than the open balance (€${openFormatted}). Please enter €${openFormatted} or less.`;
       return res.status(400).json({
-        message: `Credit note amount (€${cleanAmount.toFixed(2)}) cannot exceed the remaining balance due of €${balanceInfoBefore.balanceDue.toFixed(2)}.`,
+        message: friendlyMsg,
       });
     }
 
