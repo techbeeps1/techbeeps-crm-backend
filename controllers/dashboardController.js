@@ -53,12 +53,16 @@ exports.getDashboardKpis = async (req, res) => {
       }
     }
 
-    // 2. CRM Metrics
-    const totalCustomers = await Customer.countDocuments(activeFilter());
+    // 2. CRM Metrics (canonical KPI definitions shared with CustomerList & LeadList)
+    const totalCustomers = await Customer.countDocuments(activeFilter({ type: 'Customer' }));
     const totalLeads = await Lead.countDocuments(activeFilter());
-    const convertedLeads = await Lead.countDocuments(activeFilter({ status: 'Converted' }));
+    const convertedLeads = await Lead.countDocuments(
+      activeFilter({ status: { $in: ['Converted', 'converted'] } })
+    );
     const activeLeads = await Lead.countDocuments(
-      activeFilter({ status: { $nin: ['Converted', 'Not Interested', 'Lost'] } })
+      activeFilter({
+        status: { $nin: ['Converted', 'converted', 'Lost', 'lost', 'Rejected', 'rejected', 'Not Interested'] },
+      })
     );
     const conversionRate = totalLeads > 0 ? Number(((convertedLeads / totalLeads) * 100).toFixed(1)) : 0;
 

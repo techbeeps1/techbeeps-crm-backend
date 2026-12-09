@@ -204,16 +204,26 @@ exports.customerList = async (req, res) => {
 
       const sortField = req.query.sortField || 'customerIndex';
       const sortOrder = req.query.sortOrder === 'asc' ? 1 : -1;
-      const totalCustomers = await Customer.countDocuments(filter);
-      const customersList = await Customer.find(filter)
-        .populate('address', 'country postcode city street')
-        .sort({ [sortField]: sortOrder })
-        .skip((page - 1) * limit)
-        .limit(limit);
+      const [totalCustomers, globalTotal, commercialCount, individualCount, customersList] = await Promise.all([
+        Customer.countDocuments(filter),
+        Customer.countDocuments(baseFilter),
+        Customer.countDocuments({ ...baseFilter, typeOfCustomer: { $in: ['Commercial', 'Commerical', 'commercial', 'commerical'] } }),
+        Customer.countDocuments({ ...baseFilter, typeOfCustomer: { $in: ['Individual', 'individual'] } }),
+        Customer.find(filter)
+          .populate('address', 'country postcode city street')
+          .sort({ [sortField]: sortOrder })
+          .skip((page - 1) * limit)
+          .limit(limit),
+      ]);
 
       return res.json({
         customers: customersList.map(fillDutchAddressCountry),
         totalCustomers,
+        summaryCounts: {
+          totalCustomers: globalTotal,
+          commercialCount,
+          individualCount,
+        },
         currentPage: page,
         totalPages: Math.max(1, Math.ceil(totalCustomers / limit)),
         pageSize: limit,

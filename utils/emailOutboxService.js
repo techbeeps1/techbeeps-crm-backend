@@ -58,6 +58,7 @@ const EMAIL_EVENTS = {
   CREDIT_NOTE_ISSUED: 'CREDIT_NOTE_ISSUED',
   PAYMENT_REVERSED: 'PAYMENT_REVERSED',
   POST_MOVE_THANKYOU: 'POST_MOVE_THANKYOU',
+  GENERAL_COMMUNICATION: 'GENERAL_COMMUNICATION',
 };
 
 /**
@@ -419,6 +420,7 @@ async function dispatchOutboxEmail(options = {}) {
     cc: rawCc = null,
     subject: customSubject,
     emailTemplateId = null,
+    customHtml = null,
     context = {},
     attachments = [],
     idempotencyKey = null,
@@ -561,8 +563,13 @@ async function dispatchOutboxEmail(options = {}) {
       : eventType === EMAIL_EVENTS.PAYMENT_REVERSED
       ? `<p>Dear {{customer.firstName}},</p><p>Please find attached Payment Reversal Notice <strong>#{{extraData.documentNumber}}</strong> dated <strong>{{extraData.documentDate}}</strong> for Invoice <strong>#{{invoice.index}}</strong> in the amount of <strong>{{currencySymbol}} {{extraData.amount}}</strong>.</p><p>Reason: {{extraData.reason}}</p><p>Kind regards,<br/>{{company.companyName}}</p>`
       : `<p>${isNl ? 'Beste' : 'Dear'} {{customer.firstName}},</p><p>${isNl ? 'Bericht betreffende' : 'Notice regarding'} ${eventType}.</p>`;
-  const templateHtml = dutchFallbackHtml || template?.htmlContent || defaultEventHtml;
-  const templateName = dutchFallbackHtml ? `Dutch (${eventType})` : (template?.name || 'Default Template');
+  const templateHtml =
+    customHtml && String(customHtml).trim()
+      ? String(customHtml)
+      : (dutchFallbackHtml || template?.htmlContent || defaultEventHtml);
+  const templateName = customHtml && String(customHtml).trim()
+    ? (template?.name || 'Custom Compose')
+    : (dutchFallbackHtml ? `Dutch (${eventType})` : (template?.name || 'Default Template'));
 
   // 6. Template Rendering
   const renderedHtml = renderEmailTemplate(templateHtml, {

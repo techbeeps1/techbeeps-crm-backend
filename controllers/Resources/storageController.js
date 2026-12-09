@@ -427,11 +427,46 @@ exports.DownloadInvoicePDF = async (req, res) => {
             companyRegNumber: '81234567',
         };
         const appSettings = await AppSettings.findOne();
+        const vatPct = Number(storage.vatPercentage ?? 21);
+        const rawPrice = Number(storage.price ?? 0);
+        const isIncVat = String(storage.includingVat || '').toLowerCase().includes('including');
+        const subtotal = isIncVat ? +(rawPrice / (1 + vatPct / 100)).toFixed(2) : +rawPrice.toFixed(2);
+        const vatAmount = isIncVat ? +(rawPrice - subtotal).toFixed(2) : +((rawPrice * vatPct) / 100).toFixed(2);
+        const totalAmount = +(subtotal + vatAmount).toFixed(2);
+        const issueDateObj = new Date();
+        const dueDateObj = new Date(issueDateObj.getTime() + 14 * 24 * 60 * 60 * 1000);
+        const formatDate = (d) => d ? new Date(d).toLocaleDateString('en-GB') : '';
+        const docRef = storage.invoiceReference || `STR-${String(storage._id).slice(-6).toUpperCase()}`;
+        const items = [
+            {
+                description: `Storage Rental (${storage.invoicingPeriod || 'Monthly'})${storage.warehouse?.name ? ` - ${storage.warehouse.name}` : ''}`,
+                quantity: 1,
+                unitPrice: subtotal.toFixed(2),
+                total: totalAmount.toFixed(2),
+                vatRate: vatPct,
+            }
+        ];
 
         const data = {
             company: company || fallbackCompany,
             customer: storage.customer,
             storage,
+            invoice: {
+                index: docRef,
+                invoiceNumber: docRef,
+                date: formatDate(issueDateObj),
+                issueDate: formatDate(issueDateObj),
+                dueDate: formatDate(dueDateObj),
+                items,
+                subtotal: subtotal.toFixed(2),
+                vatAmount: vatAmount.toFixed(2),
+                totalAmount: totalAmount.toFixed(2),
+                grandTotal: totalAmount.toFixed(2),
+                vatPercentage: vatPct,
+                includingVat: storage.includingVat || 'Including VAT',
+            },
+            items,
+            totalAmount: totalAmount.toFixed(2),
             lastInvoiceDate,
             startDate: storage.invoicingStartDate?.toLocaleString(),
             endDate: new Date(lastInvoiceDate)?.toLocaleString(),

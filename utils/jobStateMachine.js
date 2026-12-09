@@ -101,7 +101,7 @@ async function validateTransition({
       allowed: false,
       statusCode: 422,
       code: 'INVALID_STATUS_TRANSITION',
-      message: `Illegal job transition from '${normCurrent}' to '${normTarget}'. Allowed transitions from '${normCurrent}': [${allowedNext.join(', ')}]`,
+      message: `Cannot move a job directly from ${normCurrent} to ${normTarget}. Allowed next statuses: ${allowedNext.join(', ')}.`,
     };
   }
 

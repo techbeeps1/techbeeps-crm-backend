@@ -113,8 +113,11 @@ exports.getDamageClaims = async (req, res) => {
     allMatchingClaims.forEach((c) => {
       totalClaimsCount += 1;
       totalClaimedAmount += Number(c.totalClaimedAmount || 0);
-      totalApprovedAmount += Number(c.totalApprovedAmount || 0);
       totalDeductibleAmount += Number(c.deductibleApplied || 0);
+
+      if (c.status === 'Approved' || c.status === 'Partially Approved') {
+        totalApprovedAmount += Number(c.totalApprovedAmount || 0);
+      }
 
       if (c.status === 'Settled' || c.status === 'Closed') {
         totalSettledAmount += Number(c.netSettlementAmount || c.totalApprovedAmount || 0);
@@ -506,24 +509,35 @@ exports.updateClaimStatusAndSettlement = async (req, res) => {
       }
     }
 
-    // 2. Reopening Closed/Settled Claims
-    if (['Settled', 'Closed'].includes(previousStatus) && status && !['Settled', 'Closed'].includes(status)) {
-      if (!['Admin', 'Manager'].includes(role)) {
-        return res.status(403).json({
+    // P32: Strict Claim Workflow State Machine (Reported -> Under Review -> Approved/Partially Approved -> Settled; Settled is locked)
+    const CLAIM_ALLOWED_TRANSITIONS = {
+      'Reported': ['Under Review', 'Inspection Scheduled', 'Rejected'],
+      'Under Review': ['Inspection Scheduled', 'Approved', 'Partially Approved', 'Rejected'],
+      'Inspection Scheduled': ['Under Review', 'Approved', 'Partially Approved', 'Rejected'],
+      'Approved': ['Settled', 'Partially Approved'],
+      'Partially Approved': ['Settled', 'Approved'],
+      'Settled': [],
+      'Closed': [],
+      'Rejected': ['Under Review'],
+    };
+
+    if (['Settled', 'Closed'].includes(previousStatus) && status && status !== previousStatus) {
+      return res.status(422).json({
+        success: false,
+        code: 'SETTLED_CLAIM_LOCKED',
+        message: `This claim is already ${previousStatus} and locked from further status changes.`,
+      });
+    }
+
+    if (status && status !== previousStatus) {
+      const allowedNext = CLAIM_ALLOWED_TRANSITIONS[previousStatus] || [];
+      if (!allowedNext.includes(status)) {
+        return res.status(422).json({
           success: false,
-          code: 'UNAUTHORIZED_REOPEN_CLAIM',
-          message: `Only Admin or Manager may reopen a ${previousStatus} claim. Your role: '${role}'.`,
+          code: 'INVALID_CLAIM_TRANSITION',
+          message: `Cannot move claim from '${previousStatus}' directly to '${status}'. Allowed next step(s): ${allowedNext.join(', ') || 'None (Locked)'}.`,
         });
       }
-      const reopenReason = (reviewerComment || '').trim();
-      if (reopenReason.length < 5) {
-        return res.status(400).json({
-          success: false,
-          code: 'REOPEN_REASON_REQUIRED',
-          message: `An auditable reason of at least 5 characters is required to reopen a ${previousStatus} claim.`,
-        });
-      }
-      claim.settlementStatus = 'Unsettled';
     }
 
     // 3. Status Rejection Rules
@@ -696,6 +710,17 @@ exports.deleteDamageClaim = async (req, res) => {
       return res.status(403).json({
         success: false,
         message: 'Only Administrators can delete damage claims',
+      });
+    }
+
+    const existingClaim = await DamageClaim.findById(id);
+    if (!existingClaim) {
+      return res.status(404).json({ success: false, message: 'Damage claim not found' });
+    }
+    if (existingClaim.status === 'Settled' || existingClaim.status === 'Closed') {
+      return res.status(403).json({
+        success: false,
+        message: `Cannot delete a ${existingClaim.status} damage claim. Settled claims are locked for audit compliance.`,
       });
     }
 

@@ -32,22 +32,23 @@ exports.logCommunication = async (req, res) => {
 
 exports.logCommunicationList = async (req, res) => {
   try {
-    const customerId = new ObjectId(req.query.customerId)
-    const financeId = new ObjectId(req.query.financeId)
-    const invoiceId = new ObjectId(req.query.invoiceId)
-    const page = parseInt(req.query.page) || 1;
-    const logPageSize = parseInt(req.query.logPageSize) || 5;
+    const orClauses = [];
+    if (req.query.customerId && ObjectId.isValid(req.query.customerId)) {
+      orClauses.push({ customerId: new ObjectId(req.query.customerId) });
+    }
+    if (req.query.financeId && ObjectId.isValid(req.query.financeId)) {
+      orClauses.push({ financeId: new ObjectId(req.query.financeId) });
+    }
+    if (req.query.invoiceId && ObjectId.isValid(req.query.invoiceId)) {
+      orClauses.push({ invoiceId: new ObjectId(req.query.invoiceId) });
+    }
+
+    const matchFilter = orClauses.length > 0 ? { $or: orClauses } : {};
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const logPageSize = Math.max(1, parseInt(req.query.logPageSize, 10) || 5);
     const sortField = 'sender';
     const pipeline = [
-      {
-       $match: {
-        $or: [
-          {customerId: customerId},
-          {financeId: financeId},
-          {invoiceId: invoiceId}
-        ]
-      }
-      },
+      { $match: matchFilter },
       {
         $sort: { [sortField]: 1 },
       },
@@ -59,15 +60,15 @@ exports.logCommunicationList = async (req, res) => {
       },
     ];
 
-    const logCommunicationList = await LogCommunication.aggregate(pipeline);
-
-    // Count total documents
-    const totalLog = await LogCommunication.countDocuments();
+    const [logCommunicationList, totalLog] = await Promise.all([
+      LogCommunication.aggregate(pipeline),
+      LogCommunication.countDocuments(matchFilter),
+    ]);
 
     res.json({
       totalLog,
       currentCommunicationPage: page,
-      totalPages: Math.ceil(totalLog / logPageSize),
+      totalPages: Math.max(1, Math.ceil(totalLog / logPageSize)),
       logList: logCommunicationList,
     });
   } catch (err) {

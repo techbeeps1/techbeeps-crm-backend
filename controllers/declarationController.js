@@ -205,6 +205,36 @@ exports.createDeclaration = async (req, res) => {
 
     // Determine target employee
     const { userId, username, isAdmin } = getUserContext(req);
+    const RECEIPT_THRESHOLD = 25;
+
+    // P31: Four-eyes approval — an Admin/Manager cannot approve or pay their own declaration
+    if (status === 'Approved' || status === 'Paid') {
+      const ownerId = declaration.employeeId ? String(declaration.employeeId) : '';
+      const submitterId = declaration.submittedBy ? String(declaration.submittedBy) : '';
+      if (userId && (ownerId === String(userId) || submitterId === String(userId))) {
+        return res.status(403).json({
+          success: false,
+          message: 'Four-eyes rule: You cannot approve or pay your own expense declaration.',
+        });
+      }
+    }
+
+    // P31: Receipt required above €25 threshold before approval
+    if (status === 'Approved') {
+      const effectiveAmount =
+        approvedAmount !== undefined && Number(approvedAmount) >= 0
+          ? Number(approvedAmount)
+          : Number(declaration.amount || 0);
+      const hasReceipt =
+        Boolean(declaration.receiptUrl && String(declaration.receiptUrl).trim()) ||
+        (Array.isArray(declaration.items) && declaration.items.some((it) => it?.receiptUrl));
+      if (effectiveAmount > RECEIPT_THRESHOLD && !hasReceipt) {
+        return res.status(400).json({
+          success: false,
+          message: `A receipt attachment is required to approve expense declarations above €${RECEIPT_THRESHOLD}.`,
+        });
+      }
+    }
     const isStaffOrAgent = !isAdmin;
     let targetEmployeeId = isStaffOrAgent ? userId : (employeeId || userId);
 
@@ -353,6 +383,36 @@ exports.updateDeclarationStatus = async (req, res) => {
     }
 
     const { userId, username, isAdmin } = getUserContext(req);
+    const RECEIPT_THRESHOLD = 25;
+
+    // P31: Four-eyes approval — an Admin/Manager cannot approve or pay their own declaration
+    if (status === 'Approved' || status === 'Paid') {
+      const ownerId = declaration.employeeId ? String(declaration.employeeId) : '';
+      const submitterId = declaration.submittedBy ? String(declaration.submittedBy) : '';
+      if (userId && (ownerId === String(userId) || submitterId === String(userId))) {
+        return res.status(403).json({
+          success: false,
+          message: 'Four-eyes rule: You cannot approve or pay your own expense declaration.',
+        });
+      }
+    }
+
+    // P31: Receipt required above €25 threshold before approval
+    if (status === 'Approved') {
+      const effectiveAmount =
+        approvedAmount !== undefined && Number(approvedAmount) >= 0
+          ? Number(approvedAmount)
+          : Number(declaration.amount || 0);
+      const hasReceipt =
+        Boolean(declaration.receiptUrl && String(declaration.receiptUrl).trim()) ||
+        (Array.isArray(declaration.items) && declaration.items.some((it) => it?.receiptUrl));
+      if (effectiveAmount > RECEIPT_THRESHOLD && !hasReceipt) {
+        return res.status(400).json({
+          success: false,
+          message: `A receipt attachment is required to approve expense declarations above €${RECEIPT_THRESHOLD}.`,
+        });
+      }
+    }
 
     declaration.status = status;
     if (reviewerComment !== undefined) {
@@ -531,6 +591,12 @@ exports.deleteDeclaration = async (req, res) => {
     }
 
     const { role, userId, isAdmin } = getUserContext(req);
+    if (declaration.status === 'Approved' || declaration.status === 'Paid') {
+      return res.status(403).json({
+        success: false,
+        message: `Cannot delete a declaration that is already ${declaration.status}. Audit records are locked.`,
+      });
+    }
     const isStaffOrAgent = !isAdmin;
     if (isStaffOrAgent && declaration.status !== 'Pending') {
       return res.status(403).json({

@@ -40,7 +40,7 @@ const appointmentSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["Draft", "Scheduled", "Completed", "Cancelled"],
+      enum: ["Draft", "Scheduled", "Completed", "No-Show", "Cancelled"],
       default: "Scheduled",
     },
     notes: {

@@ -241,7 +241,16 @@ exports.leadList = async (req, res) => {
   try {
     const { activeFilter } = require('../utils/softDeleteUtil');
     const baseFilter = activeFilter();
-    const totalLeads = await Lead.countDocuments(baseFilter);
+    const [totalLeads, newLeads, convertedLeads, activeLeads] = await Promise.all([
+      Lead.countDocuments(baseFilter),
+      Lead.countDocuments({ ...baseFilter, status: /^new$/i }),
+      Lead.countDocuments({ ...baseFilter, status: { $in: ['Converted', 'converted'] } }),
+      Lead.countDocuments({
+        ...baseFilter,
+        status: { $nin: ['Converted', 'converted', 'Lost', 'lost', 'Rejected', 'rejected', 'Not Interested'] },
+      }),
+    ]);
+    const summaryCounts = { totalLeads, newLeads, convertedLeads, activeLeads };
 
     // If pagination is explicitly requested
     if (req.query.page !== undefined || req.query.pageSize !== undefined || req.query.limit !== undefined) {
@@ -290,6 +299,7 @@ exports.leadList = async (req, res) => {
       return res.json({
         success: true,
         totalLeads: filteredTotal,
+        summaryCounts,
         currentPage: page,
         totalPages: Math.max(1, Math.ceil(filteredTotal / pageSize)),
         pageSize,

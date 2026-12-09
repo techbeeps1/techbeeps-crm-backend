@@ -111,7 +111,7 @@ exports.verifyOtp = async (req, res) => {
 };
 
 exports.sendEmail = async (req, res) => {
-    const { emailTemplateId, extraData = {}, job, subject, eventType: reqEventType } = req.body;
+    const { emailTemplateId, extraData = {}, job, customerId, subject, eventType: reqEventType, customHtml, body, htmlContent } = req.body;
     const idempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey;
 
     // Defense-in-depth: Never allow plaintext passwords in email payloads or outbox records
@@ -160,6 +160,12 @@ exports.sendEmail = async (req, res) => {
             }
         }
 
+        let customerDoc = null;
+        if (!jobDetail && customerId && mongoose.Types.ObjectId.isValid(customerId)) {
+            const Customer = require('../models/customer');
+            customerDoc = await Customer.findById(customerId).lean();
+        }
+
         let recipient = null;
         if (jobDetail) {
             recipient = jobDetail?.customer?.email;
@@ -167,7 +173,7 @@ exports.sendEmail = async (req, res) => {
                 return res.status(400).json({ msg: 'The customer linked to this job does not have a valid email address.' });
             }
         } else {
-            const rawRecipient = extraData?.email || req.body.recipient;
+            const rawRecipient = extraData?.email || req.body.recipient || customerDoc?.email;
             if (!rawRecipient || typeof rawRecipient !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawRecipient.trim())) {
                 return res.status(400).json({ msg: 'A valid recipient email address is required.' });
             }
@@ -191,14 +197,16 @@ exports.sendEmail = async (req, res) => {
             }
         }
 
+        const resolvedCustomHtml = customHtml || htmlContent || body || null;
         const dispatchResult = await dispatchOutboxEmail({
             eventType,
             recipient,
             subject: cleanSubject,
             emailTemplateId,
+            customHtml: resolvedCustomHtml,
             context: {
                 company,
-                customer: jobDetail ? jobDetail.customer : extraData,
+                customer: jobDetail ? jobDetail.customer : (customerDoc || extraData),
                 job: jobDetail,
                 appointment: resolvedAppointment || extraData?.appointment || extraData,
                 extraData,

@@ -36,6 +36,13 @@ exports.createTask = async (req, res) => {
         if (!taskData.customer || taskData.customer === '' || taskData.customer === 'undefined' || taskData.customer === 'null' || !mongoose.Types.ObjectId.isValid(taskData.customer)) {
             delete taskData.customer;
         }
+        if (taskData.job && !taskData.customer) {
+            const JobSchedule = require('../models/jobSchedule');
+            const linkedJob = await JobSchedule.findById(taskData.job).select('customer').lean();
+            if (linkedJob?.customer) {
+                taskData.customer = linkedJob.customer;
+            }
+        }
         if (taskData.teams && Array.isArray(taskData.teams)) {
             taskData.teams = taskData.teams.filter(tid => tid && tid !== '');
         }
@@ -182,7 +189,18 @@ exports.getTasks = async (req, res) => {
                     match: { addressType: 'head' }, // Only populate address with type 'head'
                 },
             })
-            .populate('job', 'relocation index')
+            .populate({
+                path: 'job',
+                select: 'relocation index customer',
+                populate: {
+                    path: 'customer',
+                    select: 'salutation firstName lastName companyName email mobile contact typeOfCustomer address',
+                    populate: {
+                        path: 'address',
+                        match: { addressType: 'head' },
+                    },
+                },
+            })
             .populate('teamMembers', 'username email')
             .populate('teams', 'teamName members')
             .populate('directMembers', 'username email')
@@ -250,7 +268,18 @@ exports.updateTask = async (req, res) => {
             }
         }
         const updatedTask = await Task.findByIdAndUpdate(id, updateData, { new: true })
-            .populate('job', 'relocation index')
+            .populate({
+                path: 'job',
+                select: 'relocation index customer',
+                populate: {
+                    path: 'customer',
+                    select: 'salutation firstName lastName companyName email mobile contact typeOfCustomer address',
+                    populate: {
+                        path: 'address',
+                        match: { addressType: 'head' },
+                    },
+                },
+            })
             .populate('customer');
 
         if (!updatedTask) {

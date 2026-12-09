@@ -642,3 +642,38 @@ exports.deleteAppointment = async (req, res) => {
     });
   }
 };
+
+exports.updateAppointmentStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+    const allowed = ['Draft', 'Scheduled', 'Completed', 'No-Show', 'Cancelled'];
+    if (!allowed.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid appointment status "${status}". Allowed: ${allowed.join(', ')}.`,
+      });
+    }
+
+    const updated = await Appointment.findByIdAndUpdate(
+      id,
+      { status },
+      { new: true, runValidators: true }
+    );
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'Appointment not found' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Appointment marked as ${status}.`,
+      data: updated,
+    });
+  } catch (error) {
+    console.error('Error updating appointment status:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to update appointment status',
+    });
+  }
+};

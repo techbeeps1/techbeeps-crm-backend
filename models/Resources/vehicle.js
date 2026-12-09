@@ -19,7 +19,7 @@ const VehicleSchema = new mongoose.Schema({
   requiredLicense: { type: [String]},
   vehicleType: { type: String},
   name: { type: String},
-  pricePerKilometer: { type: Number },
+  pricePerKilometer: { type: Number, min: [0, 'Price per kilometer cannot be negative'] },
   pricePerHour: { type: Number },
   licensePlate: { type: String, trim: true, uppercase: true },
   licensePlateNormalized: { type: String, trim: true, uppercase: true },

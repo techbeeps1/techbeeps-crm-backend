@@ -136,8 +136,10 @@ function computeStorageUnitLoad({ events, totalVolume, unitCapacityM3, confirmOv
   let loadedVolume = 0;
 
   if (Array.isArray(events) && events.length > 0) {
+    const now = new Date();
     loadedVolume = events.reduce((sum, ev) => {
-      if (!ev || ev.ReleasedOn || ev.status === 'Released') return sum;
+      const isReleasedByDate = ev?.ReleasedOn && !isNaN(new Date(ev.ReleasedOn).getTime()) && new Date(ev.ReleasedOn) <= now;
+      if (!ev || isReleasedByDate || ev.status === 'Released') return sum;
       const v = Number(ev.contents ?? ev.cubicMeter ?? ev.volume ?? 0);
       return sum + (Number.isFinite(v) && v > 0 ? v : 0);
     }, 0);
