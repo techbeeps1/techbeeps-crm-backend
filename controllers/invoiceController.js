@@ -1008,6 +1008,20 @@ exports.createInvoicePDF = async (req, res) => {
       if (!currentStatus || currentStatus === 'draft' || currentStatus === 'pending') {
         await Invoice.findByIdAndUpdate(Id, { Status: 'Sent' });
       }
+      try {
+        const LogCommunication = require('../models/logCommunication');
+        const recipientEmail = invoice.customer?.email || '';
+        await LogCommunication.create({
+          invoiceId: invoice._id,
+          customerId: invoice.customer?._id || invoice.customer || undefined,
+          communicationType: 'Email',
+          sender: req.user?.name || req.user?.username || req.user?.email || 'Admin',
+          date: new Date(),
+          message: `Invoice ${invoice.index || invoice._id} sent to ${recipientEmail}${req.body?.cc ? ` (CC: ${req.body.cc})` : ''}`,
+        });
+      } catch (logErr) {
+        console.error('[createInvoicePDF] Failed to log communication:', logErr.message);
+      }
     }
 
     return res.status(200).send(dispatchResult.emailId);

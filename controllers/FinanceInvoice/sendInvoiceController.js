@@ -1,9 +1,10 @@
 const nodemailer = require("nodemailer");
 const Email = require("../../models/Email/email");
+const LogCommunication = require("../../models/logCommunication");
 
 
 exports.sendInvoice = async (req, res) => {
-  const { from, recipient, bcc, subject, htmlContent } = req.body;
+  const { from, recipient, bcc, subject, htmlContent, invoiceId, customerId } = req.body;
 
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
@@ -32,6 +33,22 @@ const transporter = nodemailer.createTransport({
       htmlContent,
     });
     await emailRecord.save();
+
+    if (invoiceId || customerId) {
+      try {
+        await LogCommunication.create({
+          invoiceId: invoiceId || undefined,
+          customerId: customerId || undefined,
+          communicationType: 'Email',
+          subject: subject || 'Invoice Email',
+          notes: `Sent invoice email to ${recipient}`,
+          recipient: recipient,
+          createdBy: req.user?._id || undefined,
+        });
+      } catch (logErr) {
+        console.error('[sendInvoice] Failed to log communication:', logErr.message);
+      }
+    }
 
     // Send email
     let info = await transporter.sendMail(mailOptions);
