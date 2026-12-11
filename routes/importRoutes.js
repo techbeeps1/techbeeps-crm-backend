@@ -222,6 +222,7 @@ router.get('/sample/:entity', (req, res) => {
   res.setHeader('Content-Type', 'text/csv');
   res.setHeader('Content-Disposition', `attachment; filename="sample-${req.params.entity}.csv"`);
   return res.status(200).send(csv);
+
 });
 
 const escCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
@@ -388,8 +389,8 @@ router.post('/:entity/batch', async (req, res) => {
         const existing = r.email
           ? await Customer.findOne({ email: String(r.email).trim().toLowerCase() }).lean()
           : r.mobile
-          ? await Customer.findOne({ $or: [{ mobile: String(r.mobile).trim() }, { contact: String(r.mobile).trim() }] }).lean()
-          : null;
+            ? await Customer.findOne({ $or: [{ mobile: String(r.mobile).trim() }, { contact: String(r.mobile).trim() }] }).lean()
+            : null;
         if (existing) {
           if (updateExisting) {
             if (dryRun) {
@@ -446,8 +447,8 @@ router.post('/:entity/batch', async (req, res) => {
         const existing = r.email
           ? await Lead.findOne({ email: String(r.email).trim().toLowerCase() }).lean()
           : r.mobile
-          ? await Lead.findOne({ $or: [{ contact: String(r.mobile).trim() }, { mobile: String(r.mobile).trim() }] }).lean()
-          : null;
+            ? await Lead.findOne({ $or: [{ contact: String(r.mobile).trim() }, { mobile: String(r.mobile).trim() }] }).lean()
+            : null;
         if (existing) {
           if (updateExisting) {
             if (dryRun) {
@@ -519,8 +520,8 @@ router.post('/:entity/batch', async (req, res) => {
         const existing = r.quoteIndex
           ? await Quote.findOne({ index: r.quoteIndex }).lean()
           : cust
-          ? await Quote.findOne({ customer: cust._id, reference: r.reference || 'Imported Quote' }).lean()
-          : null;
+            ? await Quote.findOne({ customer: cust._id, reference: r.reference || 'Imported Quote' }).lean()
+            : null;
         if (existing) {
           if (updateExisting) {
             if (dryRun) { wouldUpdate++; }
@@ -580,8 +581,8 @@ router.post('/:entity/batch', async (req, res) => {
         const existing = r.jobIndex
           ? await JobSchedule.findOne({ index: r.jobIndex }).lean()
           : cust
-          ? await JobSchedule.findOne({ customer: cust._id, date: jobDate }).lean()
-          : null;
+            ? await JobSchedule.findOne({ customer: cust._id, date: jobDate }).lean()
+            : null;
         if (existing) {
           if (updateExisting) {
             if (dryRun) { wouldUpdate++; }
