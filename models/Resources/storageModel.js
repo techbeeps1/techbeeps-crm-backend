@@ -69,6 +69,11 @@ const storageSchema = new mongoose.Schema(
         photos: { type: [String], default: [] },
         vatPercentage: { type: Number, default: null },
         loadedOn: { type: Date, default: null },
+        holderState: {
+            type: String,
+            enum: ['ready', 'picked up', 'returned'],
+            default: 'ready',
+        },
         deleted: { type: Boolean, default: false },
     },
     { timestamps: true } // Adds createdAt and updatedAt automatically

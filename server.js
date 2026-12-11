@@ -39,7 +39,7 @@ server.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', origin || '*');
   }
   res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Correlation-ID, X-Idempotency-Key, X-Allow-Duplicate');
   res.setHeader('Access-Control-Expose-Headers', 'X-Correlation-ID, X-Idempotency-Key');
   if (req.method === 'OPTIONS') {
@@ -157,6 +157,7 @@ const invoiceRoutes = require("./routes/invoiceRoutes");
 const uploadDocumentRoutes = require("./routes/uploadDocumentRoutes");
 const logCommunicationRoutes = require("./routes/logCommunicationRoutes");
 const jobScheduleRoutes = require("./routes/jobScheduleRoutes");
+const importRoutes = require("./routes/importRoutes");
 const reportingRoutes = require("./routes/reportingRoutes");
 const emailTemplateRoutes = require("./routes/emailTemplateRoutes");
 const commentRoutes = require("./routes/commentRoutes");
@@ -267,6 +268,7 @@ server.use("/api/admin/trash", trashRoutes);
 
 server.use("/api", logCommunicationRoutes);
 server.use("/api", jobScheduleRoutes);
+server.use("/api/import", importRoutes);
 server.use("/api", reportingRoutes);
 server.use("/api", emailTemplateRoutes);
 server.use("/api", commentRoutes);
@@ -283,6 +285,7 @@ server.use("/api", authMiddleware, storageRoutes);
 
 //server.use("/api", staffRoutes);
 server.use('/Communication', authMiddleware, newsItemsRoutes);
+server.use('/api/reports', require('./routes/reportsRoutes'));
 
 // EXEC-38: Management Dashboard KPI Definitions Endpoint
 const dashboardController = require("./controllers/dashboardController");

@@ -209,18 +209,143 @@ async function runMigrationDryRun({ isLive = false } = {}) {
   return report;
 }
 
-if (require.main === module) {
-  const isLive = process.argv.includes('--live');
-  runMigrationDryRun({ isLive })
-    .then(report => {
-      console.log('\n[SUCCESS] Migration Rehearsal completed without errors.');
-      process.exit(0);
-    })
-    .catch(err => {
-      console.error('\n[FATAL ERROR during Migration Rehearsal]:', err);
-      process.exit(1);
-    });
+async function runCsvMigration({ entity, filePath, isLive = false }) {
+  const fs = require('fs');
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`CSV file not found: ${filePath}`);
+  }
+  if (mongoose.connection.readyState !== 1) {
+    await mongoose.connect(process.env.MONGO_URI);
+  }
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').trim();
+  const lines = raw.split('\n').filter((l) => l.trim().length > 0);
+  if (lines.length < 2) {
+    throw new Error('CSV must contain a header row and at least 1 data row.');
+  }
+  const parseLine = (line) => {
+    const out = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '"') {
+        if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = !inQ;
+      } else if (c === ',' && !inQ) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += c;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
+  const headers = parseLine(lines[0]);
+  const rows = lines.slice(1).map((l) => {
+    const vals = parseLine(l);
+    const obj = {};
+    headers.forEach((h, i) => { obj[h] = vals[i] ?? ''; });
+    return obj;
+  });
+
+  let wouldImport = 0;
+  let imported = 0;
+  let duplicates = 0;
+  const errors = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const rowNum = i + 2;
+    const r = rows[i];
+    if (entity === 'customers') {
+      if (!r.firstName || (!r.email && !r.mobile)) {
+        errors.push({ row: rowNum, reason: 'Missing firstName or email/mobile' });
+        continue;
+      }
+      const exists = r.email ? await Customer.findOne({ email: r.email.toLowerCase() }).lean() : null;
+      if (exists) { duplicates++; continue; }
+      if (!isLive) { wouldImport++; }
+      else {
+        await Customer.create({
+          firstName: r.firstName,
+          lastName: r.lastName || '',
+          email: r.email ? r.email.toLowerCase() : undefined,
+          mobile: r.mobile || '',
+          customerType: r.customerType || 'Private',
+          companyName: r.companyName || '',
+          vatNumber: r.vatNumber || '',
+          address: {
+            street: r.street || '',
+            houseNumber: r.houseNumber || '',
+            postcode: r.postcode || '',
+            city: r.city || '',
+            country: r.country || 'Netherlands',
+          },
+        });
+        imported++;
+      }
+    } else if (entity === 'leads') {
+      if (!r.firstName || (!r.email && !r.mobile)) {
+        errors.push({ row: rowNum, reason: 'Missing firstName or email/mobile' });
+        continue;
+      }
+      const exists = r.email ? await Lead.findOne({ email: r.email.toLowerCase() }).lean() : null;
+      if (exists) { duplicates++; continue; }
+      if (!isLive) { wouldImport++; }
+      else {
+        await Lead.create({
+          firstName: r.firstName,
+          lastName: r.lastName || '',
+          email: r.email ? r.email.toLowerCase() : undefined,
+          mobile: r.mobile || '',
+          source: r.source || 'Import',
+          status: r.status || 'New',
+          notes: r.notes || '',
+        });
+        imported++;
+      }
+    } else {
+      throw new Error(`Unsupported CLI CSV entity: ${entity}`);
+    }
+  }
+
+  console.log(`\n--- CSV MIGRATION SUMMARY (${isLive ? 'LIVE' : 'DRY-RUN'}) ---`);
+  console.log(`Entity     : ${entity}`);
+  console.log(`Total Rows : ${rows.length}`);
+  console.log(isLive ? `Imported   : ${imported}` : `WouldImport: ${wouldImport}`);
+  console.log(`Duplicates : ${duplicates}`);
+  console.log(`Errors     : ${errors.length}`);
+  if (errors.length) console.log(errors.slice(0, 10));
+  return { totalRows: rows.length, wouldImport, imported, duplicates, errors };
 }
 
-module.exports = { runMigrationDryRun };
+if (require.main === module) {
+  const isLive = process.argv.includes('--live');
+  const entityArg = process.argv.find((a) => a.startsWith('--entity='));
+  const fileArg = process.argv.find((a) => a.startsWith('--file='));
+  if (entityArg && fileArg) {
+    runCsvMigration({
+      entity: entityArg.split('=')[1],
+      filePath: fileArg.split('=')[1],
+      isLive,
+    })
+      .then(() => process.exit(0))
+      .catch((err) => {
+        console.error('\n[FATAL ERROR during CSV Migration]:', err);
+        process.exit(1);
+      });
+  } else {
+    runMigrationDryRun({ isLive })
+      .then(report => {
+        console.log('\n[SUCCESS] Migration Rehearsal completed without errors.');
+        process.exit(0);
+      })
+      .catch(err => {
+        console.error('\n[FATAL ERROR during Migration Rehearsal]:', err);
+        process.exit(1);
+      });
+  }
+}
+
+module.exports = { runMigrationDryRun, runCsvMigration };
 

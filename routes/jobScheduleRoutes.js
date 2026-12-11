@@ -18,6 +18,7 @@ router.get('/jobs/:id', jobScheduleController.getJobScheduleById);
 router.put('/jobs/:id/status', jobScheduleController.transitionJobStatus);
 router.put('/jobs/:id/execution', jobScheduleController.updateExecutionDetails);
 router.get('/jobs/:id/execution', jobScheduleController.getExecutionDetails);
+router.put('/jobs/:id/field-work', jobScheduleController.updateFieldWork);
 
 router.get('/jobListByCustomerId', jobScheduleController.jobListByCustomerId);
 router.get('/searchedJobs', jobScheduleController.searchedJobs); 

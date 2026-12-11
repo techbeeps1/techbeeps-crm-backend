@@ -698,3 +698,45 @@ exports.getJobScheduleById = async (req, res) => {
     res.status(500).json({ message: 'Failed to retrieve job schedule', error: error.message });
   }
 };
+
+/**
+ * Update Field Work Operations (Colli, Notes, Customer Signature)
+ * PATCH /api/jobs/:id/field-work
+ */
+exports.updateFieldWork = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { colliCount, colliNotes, customerSignature } = req.body;
+
+    const updateFields = {};
+    if (colliCount !== undefined) {
+      updateFields['fieldOperations.colliCount'] = Number(colliCount) || 0;
+    }
+    if (colliNotes !== undefined) {
+      updateFields['fieldOperations.colliNotes'] = String(colliNotes || '');
+    }
+    if (customerSignature && typeof customerSignature === 'object') {
+      updateFields['fieldOperations.customerSignature'] = {
+        signerName: String(customerSignature.signerName || ''),
+        signatureData: String(customerSignature.signatureData || ''),
+        signedAt: customerSignature.signedAt ? new Date(customerSignature.signedAt) : new Date(),
+        signerRole: String(customerSignature.signerRole || 'Customer'),
+      };
+    }
+
+    const updated = await JobSchedule.findByIdAndUpdate(
+      id,
+      { $set: updateFields },
+      { new: true }
+    );
+    if (!updated) {
+      return res.status(404).json({ message: 'Job not found' });
+    }
+    return res.status(200).json({
+      message: 'Field work updated successfully',
+      fieldOperations: updated.fieldOperations,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: 'Failed to update field work', error: error.message });
+  }
+};
