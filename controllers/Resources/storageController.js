@@ -6,7 +6,7 @@ const financial = require('../../models/documentTemplateModel');
 const AppSettings = require('../../models/appSettingModel');
 const { renderEmailTemplate } = require('../../utils/emailTemplateUtil');
 const { validateWarehouseCapacity, calculateWarehouseAllocation, computeStorageUnitLoad } = require('../../utils/storageCapacityEngine');
-const { findPendingStorageBillings, processRecurringStorageBilling } = require('../../utils/storageBillingScheduler');
+const { findPendingStorageBillings, processRecurringStorageBilling, computeStoragePeriodAmount } = require('../../utils/storageBillingScheduler');
 
 const nodemailer = require('nodemailer');
 
@@ -382,6 +382,103 @@ exports.deleteStorage = async (req, res) => {
 };
 
 
+function formatCustomerForPdf(rawCustomer) {
+    if (!rawCustomer) return {};
+    const c = typeof rawCustomer.toObject === 'function' ? rawCustomer.toObject() : { ...rawCustomer };
+    let addrStr = '';
+    if (Array.isArray(c.address) && c.address.length > 0 && typeof c.address[0] === 'object') {
+        const a = c.address[0];
+        addrStr = [
+            [a.street, a.houseNumber, a.addition].filter(Boolean).join(' '),
+            [a.postcode || a.postalCode, a.city].filter(Boolean).join(' '),
+            a.country,
+        ]
+            .filter(Boolean)
+            .join(', ');
+    } else if (c.address && typeof c.address === 'object' && !c.address._bsontype) {
+        const a = c.address;
+        addrStr = [
+            [a.street, a.houseNumber, a.addition].filter(Boolean).join(' '),
+            [a.postcode || a.postalCode, a.city].filter(Boolean).join(' '),
+            a.country,
+        ]
+            .filter(Boolean)
+            .join(', ');
+    } else if (typeof c.address === 'string') {
+        addrStr = c.address;
+    }
+    return {
+        ...c,
+        address: addrStr,
+        phone: c.phone || c.mobile || c.contact || '',
+    };
+}
+
+function buildStoragePdfData({ storage, company, appSettings, lastInvoiceDate }) {
+    const fallbackCompany = {
+        companyName: 'Universal Movers B.V.',
+        companyAddress: 'Starterspand, H.J.E. Wenckebachweg 53-M',
+        companyState: 'Amsterdam',
+        companyCountry: 'Netherlands',
+        companyEmail: 'info@universalmovers.nl',
+        companyPhone: '+31 20 123 4567',
+        companyWebsite: 'https://universal-movers-front.vercel.app',
+        companyTaxNumber: 'NL861234567B01',
+        companyVatNumber: 'NL861234567B01',
+        companyRegNumber: '81234567',
+    };
+    const dec = appSettings?.currencyDecimals !== undefined ? appSettings.currencyDecimals : 2;
+    const fin = computeStoragePeriodAmount(storage, null);
+    const parsedLast = lastInvoiceDate ? new Date(lastInvoiceDate) : null;
+    const issueDateObj = parsedLast && !isNaN(parsedLast.getTime()) ? parsedLast : new Date();
+    const dueDateObj = new Date(issueDateObj.getTime() + 14 * 24 * 60 * 60 * 1000);
+    const formatDate = (d) => (d ? new Date(d).toLocaleDateString('en-GB') : '');
+    const docRef = storage.invoiceReference || `STR-${String(storage._id).slice(-6).toUpperCase()}`;
+    const lineUnitPrice = fin.vatMode === 'inclusive' ? fin.unitPrice : fin.unitPrice;
+    const items = [
+        {
+            description: `Storage Rental (${storage.invoicingPeriod || 'Monthly'})${storage.warehouse?.name ? ` - ${storage.warehouse.name}` : ''}`,
+            quantity: fin.quantity,
+            price: lineUnitPrice,
+            unitPrice: lineUnitPrice.toFixed(dec),
+            btw: String(fin.vatRate),
+            vatRate: fin.vatRate,
+            total: fin.total.toFixed(dec),
+        },
+    ];
+    return {
+        company: company || fallbackCompany,
+        customer: formatCustomerForPdf(storage.customer),
+        storage,
+        invoice: {
+            index: docRef,
+            invoiceNumber: docRef,
+            date: formatDate(issueDateObj),
+            issueDate: formatDate(issueDateObj),
+            dueDate: formatDate(dueDateObj),
+            items,
+            subTotal: fin.subtotal.toFixed(dec),
+            subtotal: fin.subtotal.toFixed(dec),
+            btw: fin.btwString,
+            vatAmount: fin.vatAmount.toFixed(dec),
+            total: fin.total.toFixed(dec),
+            totalAmount: fin.total.toFixed(dec),
+            grandTotal: fin.total.toFixed(dec),
+            vatPercentage: fin.vatRate,
+            includingVat: storage.includingVat || 'Including VAT',
+        },
+        items,
+        totalAmount: fin.total.toFixed(dec),
+        lastInvoiceDate,
+        startDate: storage.invoicingStartDate?.toLocaleString(),
+        endDate: lastInvoiceDate ? new Date(lastInvoiceDate)?.toLocaleString() : '',
+        currency: appSettings?.currency || 'EUR',
+        currencySymbol: appSettings?.currencySymbol || '€',
+        currencyPosition: appSettings?.currencyPosition || 'before',
+        currencyDecimals: dec,
+    };
+}
+
 exports.DownloadInvoicePDF = async (req, res) => {
     const { Id, financialTemplate, lastInvoiceDate } = req.body;
 
@@ -389,7 +486,7 @@ exports.DownloadInvoicePDF = async (req, res) => {
         const storage = await Storage.findById(Id)
             .populate('warehouse')
             .populate('storageLocation')
-            .populate('customer')
+            .populate({ path: 'customer', populate: { path: 'address' } })
             .populate({
                 path: 'events',
                 options: {
@@ -414,67 +511,8 @@ exports.DownloadInvoicePDF = async (req, res) => {
         }
 
         const company = await CompanyDetails.findOne();
-        const fallbackCompany = {
-            companyName: 'Universal Movers B.V.',
-            companyAddress: 'Starterspand, H.J.E. Wenckebachweg 53-M',
-            companyState: 'Amsterdam',
-            companyCountry: 'Netherlands',
-            companyEmail: 'info@universalmovers.nl',
-            companyPhone: '+31 20 123 4567',
-            companyWebsite: 'https://universal-movers-front.vercel.app',
-            companyTaxNumber: 'NL861234567B01',
-            companyVatNumber: 'NL861234567B01',
-            companyRegNumber: '81234567',
-        };
         const appSettings = await AppSettings.findOne();
-        const vatPct = Number(storage.vatPercentage ?? 21);
-        const rawPrice = Number(storage.price ?? 0);
-        const isIncVat = String(storage.includingVat || '').toLowerCase().includes('including');
-        const subtotal = isIncVat ? +(rawPrice / (1 + vatPct / 100)).toFixed(2) : +rawPrice.toFixed(2);
-        const vatAmount = isIncVat ? +(rawPrice - subtotal).toFixed(2) : +((rawPrice * vatPct) / 100).toFixed(2);
-        const totalAmount = +(subtotal + vatAmount).toFixed(2);
-        const issueDateObj = new Date();
-        const dueDateObj = new Date(issueDateObj.getTime() + 14 * 24 * 60 * 60 * 1000);
-        const formatDate = (d) => d ? new Date(d).toLocaleDateString('en-GB') : '';
-        const docRef = storage.invoiceReference || `STR-${String(storage._id).slice(-6).toUpperCase()}`;
-        const items = [
-            {
-                description: `Storage Rental (${storage.invoicingPeriod || 'Monthly'})${storage.warehouse?.name ? ` - ${storage.warehouse.name}` : ''}`,
-                quantity: 1,
-                unitPrice: subtotal.toFixed(2),
-                total: totalAmount.toFixed(2),
-                vatRate: vatPct,
-            }
-        ];
-
-        const data = {
-            company: company || fallbackCompany,
-            customer: storage.customer,
-            storage,
-            invoice: {
-                index: docRef,
-                invoiceNumber: docRef,
-                date: formatDate(issueDateObj),
-                issueDate: formatDate(issueDateObj),
-                dueDate: formatDate(dueDateObj),
-                items,
-                subtotal: subtotal.toFixed(2),
-                vatAmount: vatAmount.toFixed(2),
-                totalAmount: totalAmount.toFixed(2),
-                grandTotal: totalAmount.toFixed(2),
-                vatPercentage: vatPct,
-                includingVat: storage.includingVat || 'Including VAT',
-            },
-            items,
-            totalAmount: totalAmount.toFixed(2),
-            lastInvoiceDate,
-            startDate: storage.invoicingStartDate?.toLocaleString(),
-            endDate: new Date(lastInvoiceDate)?.toLocaleString(),
-            currency: appSettings?.currency || 'EUR',
-            currencySymbol: appSettings?.currencySymbol || '€',
-            currencyPosition: appSettings?.currencyPosition || 'before',
-            currencyDecimals: appSettings?.currencyDecimals !== undefined ? appSettings.currencyDecimals : 2,
-        };
+        const data = buildStoragePdfData({ storage, company, appSettings, lastInvoiceDate });
 
         let html = null;
         if (financialTemplate && mongoose.Types.ObjectId.isValid(financialTemplate)) {
@@ -505,14 +543,18 @@ exports.DownloadInvoicePDF = async (req, res) => {
 exports.sendInvoicePDF = async (req, res) => {
     const { Id, financialTemplate, lastInvoiceDate, emailTemplateId } = req.body;
     try {
-        const storage = await Storage.findById(Id).populate('warehouse').populate('storageLocation').populate('customer').populate({
-            path: 'events',
-            populate: [
-                { path: 'storageLocation', select: 'name' },
-                { path: 'loadedByEmployee', select: '-contract -drivingLicense -password -skills' },
-                { path: 'ReleasedByEmployee', select: '-contract -drivingLicense -password -skills' },
-            ],
-        });
+        const storage = await Storage.findById(Id)
+            .populate('warehouse')
+            .populate('storageLocation')
+            .populate({ path: 'customer', populate: { path: 'address' } })
+            .populate({
+                path: 'events',
+                populate: [
+                    { path: 'storageLocation', select: 'name' },
+                    { path: 'loadedByEmployee', select: '-contract -drivingLicense -password -skills' },
+                    { path: 'ReleasedByEmployee', select: '-contract -drivingLicense -password -skills' },
+                ],
+            });
         if (!storage) {
             return res.status(404).send('storage not found');
         }
@@ -542,28 +584,7 @@ exports.sendInvoicePDF = async (req, res) => {
 
         let emailHtml = emailTemplate?.htmlContent || '<div>Invoice for storage rental</div>';
 
-        const fallbackCompany = {
-            companyName: 'Universal Movers B.V.',
-            companyAddress: 'Starterspand, H.J.E. Wenckebachweg 53-M',
-            companyState: 'Amsterdam',
-            companyCountry: 'Netherlands',
-            companyEmail: 'info@universalmovers.nl',
-            companyPhone: '+31 20 123 4567',
-            companyWebsite: 'https://universal-movers-front.vercel.app',
-            companyTaxNumber: 'NL861234567B01',
-            companyVatNumber: 'NL861234567B01',
-            companyRegNumber: '81234567',
-        };
-        const data = {
-            company: company || fallbackCompany,
-            customer: storage.customer,
-            storage: storage,
-            lastInvoiceDate: lastInvoiceDate,
-            currency: appSettings?.currency || 'EUR',
-            currencySymbol: appSettings?.currencySymbol || '€',
-            currencyPosition: appSettings?.currencyPosition || 'before',
-            currencyDecimals: appSettings?.currencyDecimals !== undefined ? appSettings.currencyDecimals : 2,
-        };
+        const data = buildStoragePdfData({ storage, company, appSettings, lastInvoiceDate });
 
         let html = pdfTemplate ? pdfTemplate.htmlContent : (emailTemplate?.htmlContent || '');
         if (!html) {
@@ -817,8 +838,9 @@ exports.getPendingRecurringBilling = async (req, res) => {
 
 exports.processRecurringBilling = async (req, res) => {
     try {
-        const { asOfDate, storageIds } = req.body;
-        const targetDate = asOfDate ? new Date(asOfDate) : new Date();
+        const { storageIds } = req.body || {};
+        // Always enforce server clock for billing runs (never trust client-supplied billing date)
+        const targetDate = new Date();
 
         const result = await processRecurringStorageBilling(targetDate, storageIds);
         res.status(200).json(result);

@@ -30,7 +30,9 @@ async function calculateInvoiceBalance(invoice, paymentsList = null) {
   const balanceDue = Math.max(0, roundToCents(invoiceTotal - totalPaid - totalCredited));
 
   let paymentStatus = 'unpaid';
-  if (balanceDue <= 0.005) {
+  if (invoiceTotal <= 0) {
+    paymentStatus = 'unpaid';
+  } else if (balanceDue <= 0.005) {
     if (totalCredited >= invoiceTotal && totalPaid === 0) {
       paymentStatus = 'credited';
     } else {

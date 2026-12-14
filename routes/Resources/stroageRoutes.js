@@ -7,8 +7,8 @@ router.post('/storages', storageController.createStorage);
 router.get('/storages', storageController.getAllStorages);
 
 // Recurring billing & capacity check endpoints (must precede /storages/:id)
-router.get('/storages/pending-billing', roleMiddleware(['Admin', 'Finance', 'Manager']), storageController.getPendingRecurringBilling);
-router.post('/storages/process-recurring-billing', roleMiddleware(['Admin', 'Finance', 'Manager']), storageController.processRecurringBilling);
+router.get('/storages/pending-billing', roleMiddleware(['Admin', 'Finance']), storageController.getPendingRecurringBilling);
+router.post('/storages/process-recurring-billing', roleMiddleware(['Admin', 'Finance']), storageController.processRecurringBilling);
 router.get('/storages/capacity-check', storageController.checkCapacityAvailability);
 
 router.get('/storages/:id', storageController.getStorageById);
