@@ -90,6 +90,23 @@ async function runStep07DurationDaysOvernightTests() {
     `FixedPrice=EUR ${calcD.vastShow}, Days=${calcD.dagen}, Nights=${calcD.nachten}`
   );
 
+  // TEST 7: Returning Every Day with > 9 Hours Driving Warns
+  console.log('\n--- Subtest 7: Returning Every Day (> 9h Driving) Warning ---');
+  const jobReturnDailyOver9h = {
+    ...JSON.parse(JSON.stringify(pricingEngine.PRESETS.A)),
+    route_min: 600, // 10 hours > 9h (540 min) max_rijtijd_min
+    route_km: 500,
+    overnachten: 'nee',
+  };
+  const calcOver9h = pricingEngine.calc(defaults, jobReturnDailyOver9h);
+  const hasMaxDrivingWarn = Array.isArray(calcOver9h.warnings) &&
+    calcOver9h.warnings.some((w) => w.includes('600 min') && w.includes('540 min'));
+  record(
+    'Returning every day (overnachten="nee") with > 9h driving (600 min) warns explicitly',
+    calcOver9h.overnacht === false && hasMaxDrivingWarn,
+    `Overnight=${calcOver9h.overnacht}, WarningFound=${hasMaxDrivingWarn}`
+  );
+
   console.log('\n================================================================');
   console.log(`🎉 ALL ${passed} STEP 7 DURATION & DAYS TESTS PASSED 100%!`);
   console.log('================================================================\n');

@@ -155,6 +155,139 @@ function isValidClockTime(t) {
   return !!match;
 }
 
+function normalizeStopItem(s) {
+  if (!s || typeof s !== 'object') return null;
+  const rawType = String(s.soort ?? s.type ?? '').trim().toLowerCase();
+  let soort = 'laad';
+  if (rawType === 'los' || rawType === 'unload' || rawType === 'unloading') {
+    soort = 'los';
+  } else if (rawType === 'laad' || rawType === 'load' || rawType === 'loading') {
+    soort = 'laad';
+  }
+  return {
+    ...s,
+    naam: s.naam ?? s.name ?? s.adres ?? '',
+    soort,
+    m3: s.m3 ?? 0,
+    trap: s.trap ?? s.floor ?? 0,
+    lift: s.lift !== undefined ? s.lift : (s.hasElevator ? 'inpandig' : 'geen'),
+    loop: s.loop ?? s.walkingDistance ?? 0,
+    parkeer: s.parkeer !== undefined ? s.parkeer : Boolean(s.parkingDifficult),
+    smal: s.smal !== undefined ? s.smal : Boolean(s.narrowStairs),
+    omrij_min: s.omrij_min ?? s.detour_min ?? s.detourMinutes ?? 0,
+    omrij_km: s.omrij_km ?? s.detour_km ?? s.detourKm ?? 0,
+    kosten: s.kosten ?? s.costs ?? 0,
+  };
+}
+
+function normalizeJobStops(job) {
+  if (!job || typeof job !== 'object') return job;
+  const hasStopsArray = Array.isArray(job.stops) && job.stops.length > 0;
+  const rawStops = hasStopsArray
+    ? job.stops
+    : (Array.isArray(job.extra_stops) ? job.extra_stops : []);
+  const normalizedStops = rawStops.map(normalizeStopItem).filter(Boolean);
+  const extraStopsCount = Array.isArray(job.extra_stops) ? 0 : num(job.extra_stops);
+  return {
+    ...job,
+    stops: normalizedStops,
+    extra_stops: extraStopsCount,
+  };
+}
+
+function normalizeWindowEndpoint(raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { van: '', tot: '' };
+    const m = trimmed.match(/^(.+?)\s*[-–]\s*(.+)$/);
+    if (m) {
+      return { van: m[1].trim(), tot: m[2].trim() };
+    }
+    return { van: '', tot: '' };
+  }
+  if (raw && typeof raw === 'object') {
+    return {
+      van: raw.van ?? raw.from ?? raw.start ?? '',
+      tot: raw.tot ?? raw.to ?? raw.end ?? '',
+    };
+  }
+  return { van: '', tot: '' };
+}
+
+function hasWindowValue(ep) {
+  return Boolean(ep && (String(ep.van ?? '').trim() !== '' || String(ep.tot ?? '').trim() !== ''));
+}
+
+function normalizeJobTimeWindows(job) {
+  if (!job || typeof job !== 'object') return job;
+  const sources = [
+    job.time_windows,
+    job.timeWindows,
+    job.tijdvenster,
+    job.vensters,
+    job.venster,
+  ];
+
+  let laden = { van: '', tot: '' };
+  let lossen = { van: '', tot: '' };
+  let dag = { van: '', tot: '' };
+
+  for (const rawSource of sources) {
+    if (!rawSource) continue;
+    if (Array.isArray(rawSource)) {
+      for (const item of rawSource) {
+        if (!item || typeof item !== 'object') continue;
+        const k = String(item.key ?? item.type ?? item.phase ?? item.fase ?? '').trim().toLowerCase();
+        const ep = normalizeWindowEndpoint(item);
+        if (!hasWindowValue(ep)) continue;
+        if (k === 'laden' || k === 'loading' || k === 'load') laden = ep;
+        else if (k === 'lossen' || k === 'unloading' || k === 'unload') lossen = ep;
+        else if (k === 'dag' || k === 'workingday' || k === 'working_day' || k === 'workday' || k === 'day') dag = ep;
+      }
+    } else if (typeof rawSource === 'object') {
+      const rawLaden = rawSource.laden ?? rawSource.loading ?? rawSource.load;
+      const rawLossen = rawSource.lossen ?? rawSource.unloading ?? rawSource.unload;
+      const rawDag = rawSource.dag ?? rawSource.workingDay ?? rawSource.working_day ?? rawSource.workday ?? rawSource.day;
+      if (rawLaden !== undefined) {
+        const ep = normalizeWindowEndpoint(rawLaden);
+        if (hasWindowValue(ep)) laden = ep;
+      }
+      if (rawLossen !== undefined) {
+        const ep = normalizeWindowEndpoint(rawLossen);
+        if (hasWindowValue(ep)) lossen = ep;
+      }
+      if (rawDag !== undefined) {
+        const ep = normalizeWindowEndpoint(rawDag);
+        if (hasWindowValue(ep)) dag = ep;
+      }
+    }
+  }
+
+  let overnachten = job.overnachten;
+  if (overnachten === undefined && job.overnight !== undefined) {
+    if (job.overnight === true || String(job.overnight).toLowerCase() === 'yes' || String(job.overnight).toLowerCase() === 'ja') {
+      overnachten = 'ja';
+    } else if (job.overnight === false || String(job.overnight).toLowerCase() === 'no' || String(job.overnight).toLowerCase() === 'nee') {
+      overnachten = 'nee';
+    } else if (String(job.overnight).toLowerCase() === 'auto') {
+      overnachten = 'auto';
+    }
+  }
+
+  const out = {
+    ...job,
+    venster: { laden, lossen, dag },
+  };
+  if (overnachten !== undefined) {
+    out.overnachten = overnachten;
+  }
+  return out;
+}
+
+function normalizeJobPayload(job) {
+  return normalizeJobTimeWindows(normalizeJobStops(job));
+}
+
 /**
  * Step 1: Volume Calculation (V)
  * Formula per PDF (Page 6):
@@ -445,6 +578,7 @@ function adresFactor(ad, S) {
  */
 function calculateLoadingUnloadingHours(job, settings = DEFAULTS) {
   const S = resolveSettings(settings);
+  job = normalizeJobStops(job);
   const volInfo = calculateVolume(job, S);
   const m3 = volInfo.volume;
   const P = Math.max(num(S.prod.m3_per_manuur), 0.01);
@@ -737,6 +871,7 @@ function calculateTravelWaitingAndStops(job, settings = DEFAULTS) {
       field: 'job',
     });
   }
+  job = normalizeJobStops(job);
 
   const stops = (job.stops || []).filter(Boolean);
   const nStops = stops.length + num(job.extra_stops);
@@ -853,6 +988,7 @@ function btwRegime(K, prof) {
 
 // modus: 'nee' = return every day, 'ja' = drive the route once with overnight stays
 function calcCore(S, K, f, modus) {
+  K = normalizeJobPayload(K);
   modus = modus === 'ja' ? 'ja' : 'nee';
   const prof = S.profielen.find(p => p.id === K.profiel) || S.profielen[0];
   const m = margeVan(S, prof.id);
@@ -1030,6 +1166,7 @@ function calculateDurationAndDays(job, settings = DEFAULTS) {
       field: 'job',
     });
   }
+  job = normalizeJobPayload(job);
 
   const resNee = calcCore(S, job, 1, 'nee');
   const resJa = calcCore(S, job, 1, 'ja');
@@ -1087,6 +1224,7 @@ function calculateTimeWindows(job, settings = DEFAULTS) {
       field: 'job',
     });
   }
+  job = normalizeJobPayload(job);
 
   const volInfo = calculateVolume(job, S);
   const m3 = volInfo.volume;
@@ -1471,13 +1609,14 @@ function calculatePassThroughCostsAndInsurance(job, settings = DEFAULTS) {
       field: 'job',
     });
   }
+  job = normalizeJobStops(job);
 
   const m = margeVan(S, job.profiel || 'particulier');
   const ploeg = Math.max(1, Math.round(num(job.ploeg || 2)));
 
   // Extra stops costs
   let stopKosten = 0;
-  for (const s of (job.extra_stops || [])) {
+  for (const s of (job.stops || [])) {
     stopKosten += num(s.kosten);
   }
 
@@ -1886,6 +2025,7 @@ function afronden(S, b) {
 
 function advies(S, K) {
   // best combination of truck(s) and crew: feasible first (time windows, minimum crew), then fewest days, then lowest fixed price
+  K = normalizeJobPayload(K);
   validateJobInput(K, S, { skipTruckAndCrew: true });
   K = Object.assign(clone(KLUS_EXTRA), K);
   const strikt = S.ploeg.special_tekort === 'waarschuw';
@@ -1911,6 +2051,7 @@ function advies(S, K) {
 }
 
 function calc(S, K) {
+  K = normalizeJobPayload(K);
   validateJobInput(K, S);
   K = Object.assign(clone(KLUS_EXTRA), K);
   const modus = kiesModus(S, K);

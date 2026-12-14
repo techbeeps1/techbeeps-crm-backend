@@ -76,6 +76,58 @@ async function runStep08TimeWindowsTests() {
     `Days=${calcCDag.dagen}, FixedPrice=EUR ${calcCDag.vastShow} (Expected: EUR 3795)`
   );
 
+  // TEST 6: API Controller & Alias Formats (vensters / tijdvenster / timeWindows)
+  console.log('\n--- Subtest 6: API Controller & Alias Schema Compatibility ---');
+  const pricingController = require('../controllers/pricingV3Controller');
+  const callCalc = async (jobPayload) => {
+    let bodyOut = null;
+    await pricingController.calculatePrice(
+      { body: { job: jobPayload } },
+      { status() { return this; }, json(d) { bodyOut = d; return this; } }
+    );
+    return bodyOut;
+  };
+  const callAdvise = async (jobPayload) => {
+    let bodyOut = null;
+    await pricingController.getAdvice(
+      { body: { job: jobPayload } },
+      { status() { return this; }, json(d) { bodyOut = d; return this; } }
+    );
+    return bodyOut;
+  };
+
+  const apiLoadAlias = await callCalc({
+    ...pricingEngine.PRESETS.A,
+    vensters: { loading: { from: '09:00', to: '10:00' } },
+  });
+  const apiLoadAdv = await callAdvise({
+    ...pricingEngine.PRESETS.A,
+    timeWindows: { laden: '09:00-10:00' },
+  });
+  record(
+    'POST /calculate & /advise populate vensters on English/plural alias and recommend crew 6 for EUR 840',
+    apiLoadAlias?.success === true &&
+      Array.isArray(apiLoadAlias.calculation?.time_windows) &&
+      apiLoadAlias.calculation.time_windows.length === 1 &&
+      apiLoadAlias.calculation.raw?.vensters?.length === 1 &&
+      apiLoadAlias.calculation.warnings?.some(w => w.includes('09:00') && w.includes('at least 6')) &&
+      apiLoadAdv?.advice?.crew === 6 &&
+      apiLoadAdv?.advice?.fixed_price_shown === 840,
+    `time_windows=${apiLoadAlias?.calculation?.time_windows?.length}, AdvisedCrew=${apiLoadAdv?.advice?.crew}, Price=EUR ${apiLoadAdv?.advice?.fixed_price_shown}`
+  );
+
+  const apiDagAlias = await callCalc({
+    ...pricingEngine.PRESETS.C,
+    tijdvenster: { workingDay: { start: '08:00', end: '14:00' } },
+  });
+  record(
+    'POST /calculate with tijdvenster/workingDay alias becomes 3 days and EUR 3,795',
+    apiDagAlias?.success === true &&
+      apiDagAlias.calculation?.days === 3 &&
+      apiDagAlias.calculation?.fixed_price_shown === 3795,
+    `Days=${apiDagAlias?.calculation?.days}, Price=EUR ${apiDagAlias?.calculation?.fixed_price_shown}`
+  );
+
   console.log('\n================================================================');
   console.log(`🎉 ALL ${passed} STEP 8 TIME WINDOWS TESTS PASSED 100%!`);
   console.log('================================================================\n');

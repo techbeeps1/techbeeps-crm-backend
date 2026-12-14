@@ -102,10 +102,20 @@ async function runStep04SpecialsAndServicesTests() {
 
   // 5b. Warn-only mode
   const calcWarnOnly = pricingEngine.calc(warnSettings, jobAPiano);
+  const hasMinCrewWarning = Array.isArray(calcWarnOnly.warnings) &&
+    calcWarnOnly.warnings.some((w) => w.includes('Upright piano') && w.includes('at least 3'));
   record(
-    'Preset A + Piano (warn-only mode) gives exact EUR 935',
-    calcWarnOnly.vastShow === 935,
-    `FixedPrice=EUR ${calcWarnOnly.vastShow} (Expected: EUR 935)`
+    'Preset A + Piano (warn-only mode) gives exact EUR 935 plus minimum crew warning',
+    calcWarnOnly.vastShow === 935 && hasMinCrewWarning,
+    `FixedPrice=EUR ${calcWarnOnly.vastShow} (Expected: EUR 935), Warning=${hasMinCrewWarning}`
+  );
+
+  // 5c. Advice engine recommends crew 3 for EUR 875
+  const adviceAPiano = pricingEngine.advies(defaults, jobAPiano);
+  record(
+    'Advice engine for Preset A + Piano recommends crew 3 for EUR 875',
+    adviceAPiano.ploeg === 3 && adviceAPiano.prijs === 875 && adviceAPiano.ok === true,
+    `AdvisedCrew=${adviceAPiano.ploeg}, FixedPrice=EUR ${adviceAPiano.prijs}, Feasible=${adviceAPiano.ok}`
   );
 
   console.log('\n================================================================');

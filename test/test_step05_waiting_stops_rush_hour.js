@@ -110,6 +110,20 @@ async function runStep05TravelWaitingStopsTests() {
     `FixedPrice=EUR ${calcBExtra.vastShow} (Expected: EUR 2150)`
   );
 
+  // TEST 7: UI / Legacy extra_stops alias payload & Step 13 stops pass-through parity
+  console.log('\n--- Subtest 7: UI/Alias extra_stops Mapping & Pass-Through Parity ---');
+  const jobBExtraAlias = JSON.parse(JSON.stringify(pricingEngine.PRESETS.B));
+  jobBExtraAlias.extra_stops = [
+    { type: 'unload', m3: 5, floor: 3, detourMinutes: 20, detourKm: 10, costs: 25 },
+  ];
+  const calcBExtraAlias = pricingEngine.calc(defaults, jobBExtraAlias);
+  const passThroughCanonical = pricingEngine.calculatePassThroughCostsAndInsurance(jobBExtraStop, defaults);
+  record(
+    'UI/Alias extra_stops payload on Preset B gives exact EUR 2,150 and EUR 25 stop pass-through',
+    calcBExtraAlias.vastShow === 2150 && passThroughCanonical.stopCosts === 25,
+    `AliasFixedPrice=EUR ${calcBExtraAlias.vastShow}, StopPassThrough=EUR ${passThroughCanonical.stopCosts}`
+  );
+
   console.log('\n================================================================');
   console.log(`🎉 ALL ${passed} STEP 5 WAITING, STOPS & RUSH HOUR TESTS PASSED 100%!`);
   console.log('================================================================\n');

@@ -42,6 +42,7 @@ exports.calculatePrice = async (req, res) => {
         trucks: result.nW,
         warnings: result.warnings,
         warnings_count: result.warnings.length,
+        time_windows: result.vensters,
         raw: result,
       },
     });

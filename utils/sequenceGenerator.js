@@ -167,7 +167,7 @@ async function getNextQuoteIndex(isStaging = isStagingEnvironment(), year = new 
     let maxNum = 0;
     existingQuotes.forEach(q => {
       if (q.index) {
-        const m = String(q.index).match(/(\d+)$/);
+        const m = String(q.index).match(/\/(\d+)(?:-v\d+)?$/);
         if (m) {
           const num = parseInt(m[1], 10);
           if (num > maxNum) maxNum = num;

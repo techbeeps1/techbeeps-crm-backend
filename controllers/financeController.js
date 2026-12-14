@@ -20,6 +20,7 @@ const { calculateCommercialTotals, roundToCents, validateCommercialPayload } = r
 const { resolveTaxRate } = require('../utils/taxCatalog');
 const { validateAcceptanceEligibility, executeAcceptance } = require('../utils/quoteAcceptanceEngine');
 const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
+const { isStagingEnvironment, getNextQuoteIndex } = require('../utils/sequenceGenerator');
 
 const { extractAuthToken } = require('../middlewares/authMiddlerware');
 
@@ -134,7 +135,7 @@ exports.finance = async (req, res) => {
       // UM3-129 / Task 21: Auto-retry on duplicate key collision (E11000)
       if (saveError.code === 11000 && (String(saveError.message).includes('index_1') || saveError.keyPattern?.index)) {
         console.warn('[FinanceController] Duplicate quote index detected. Allocating fresh atomic sequence index...');
-        finance.index = await getNextQuoteIndex(isStaging);
+        finance.index = await getNextQuoteIndex(isStagingEnvironment());
         financeData = await finance.save();
       } else {
         throw saveError;
@@ -175,9 +176,9 @@ exports.finance = async (req, res) => {
     res.json(responseObj);
   } catch (error) {
     console.error('[Finance Save Error]:', error);
+    const isDbErr = error?.name === 'MongoServerError' || error?.code === 11000 || /E11000|Mongo/i.test(String(error?.message || ''));
     res.status(500).json({
-      message: 'Failed to save the quote',
-      error: error.message
+      message: isDbErr ? 'Failed to save the quote due to a temporary conflict. Please try again.' : (error?.message || 'Failed to save the quote'),
     });
   }
 };
