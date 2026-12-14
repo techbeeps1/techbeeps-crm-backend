@@ -53,6 +53,11 @@ const declarationSchema = new mongoose.Schema(
       type: String,
       default: 'Staff',
     },
+    submittedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
     declarationType: {
       type: String,
       default: 'Other Out-of-Pocket',

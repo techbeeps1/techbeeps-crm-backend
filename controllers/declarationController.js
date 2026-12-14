@@ -10,13 +10,14 @@ const getUserContext = (req) => {
     user.userId || user.id || user._id || user.user?.userId || user.user?.id || user.user?._id || '';
   const username =
     user.username || user.name || user.user?.username || user.user?.name || 'Staff Member';
+  const normalizedRole = String(role || '').trim().toLowerCase();
   const isAdmin =
-    role === 'Admin' ||
-    role === 'admin' ||
+    normalizedRole === 'admin' ||
     user.isAdmin === true ||
-    user.user?.isAdmin === true ||
-    user.role === 'Admin';
-  return { role, userId, username, isAdmin };
+    user.user?.isAdmin === true;
+  const canManageDeclarations =
+    isAdmin || ['manager', 'finance', 'hr', 'supervisor'].includes(normalizedRole);
+  return { role, userId, username, isAdmin, canManageDeclarations };
 };
 
 // 1. GET ALL DECLARATIONS (WITH FILTERS & SUMMARY METRICS)
@@ -34,8 +35,8 @@ exports.getDeclarations = async (req, res) => {
     const filter = {};
 
     // Role-based security scoping
-    const { userId, isAdmin } = getUserContext(req);
-    const isStaffOrAgent = !isAdmin;
+    const { userId, canManageDeclarations } = getUserContext(req);
+    const isStaffOrAgent = !canManageDeclarations;
     const effectiveEmployeeId = isStaffOrAgent
       ? userId
       : (employeeId && employeeId !== 'all' ? employeeId : null);
@@ -204,38 +205,8 @@ exports.createDeclaration = async (req, res) => {
     }
 
     // Determine target employee
-    const { userId, username, isAdmin } = getUserContext(req);
-    const RECEIPT_THRESHOLD = 25;
-
-    // P31: Four-eyes approval — an Admin/Manager cannot approve or pay their own declaration
-    if (status === 'Approved' || status === 'Paid') {
-      const ownerId = declaration.employeeId ? String(declaration.employeeId) : '';
-      const submitterId = declaration.submittedBy ? String(declaration.submittedBy) : '';
-      if (userId && (ownerId === String(userId) || submitterId === String(userId))) {
-        return res.status(403).json({
-          success: false,
-          message: 'Four-eyes rule: You cannot approve or pay your own expense declaration.',
-        });
-      }
-    }
-
-    // P31: Receipt required above €25 threshold before approval
-    if (status === 'Approved') {
-      const effectiveAmount =
-        approvedAmount !== undefined && Number(approvedAmount) >= 0
-          ? Number(approvedAmount)
-          : Number(declaration.amount || 0);
-      const hasReceipt =
-        Boolean(declaration.receiptUrl && String(declaration.receiptUrl).trim()) ||
-        (Array.isArray(declaration.items) && declaration.items.some((it) => it?.receiptUrl));
-      if (effectiveAmount > RECEIPT_THRESHOLD && !hasReceipt) {
-        return res.status(400).json({
-          success: false,
-          message: `A receipt attachment is required to approve expense declarations above €${RECEIPT_THRESHOLD}.`,
-        });
-      }
-    }
-    const isStaffOrAgent = !isAdmin;
+    const { userId, username, canManageDeclarations } = getUserContext(req);
+    const isStaffOrAgent = !canManageDeclarations;
     let targetEmployeeId = isStaffOrAgent ? userId : (employeeId || userId);
 
     let employeeDoc = await User.findById(targetEmployeeId);
@@ -265,6 +236,7 @@ exports.createDeclaration = async (req, res) => {
       employeeId: targetEmployeeId,
       employeeName,
       employeeRole,
+      submittedBy: userId || null,
       declarationType: finalType,
       title: finalTitle,
       amount: finalAmount,
@@ -382,8 +354,29 @@ exports.updateDeclarationStatus = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Declaration not found' });
     }
 
-    const { userId, username, isAdmin } = getUserContext(req);
+    const { userId, username, canManageDeclarations } = getUserContext(req);
+    if (!canManageDeclarations) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only Admin or authorized managers can change declaration approval status.',
+      });
+    }
+
     const RECEIPT_THRESHOLD = 25;
+
+    // P31: Audit lock — Approved/Paid declarations cannot be reverted to Pending, Rejected, or Cancelled
+    if (declaration.status === 'Paid' && status !== 'Paid') {
+      return res.status(403).json({
+        success: false,
+        message: 'Audit lock: Paid declarations cannot be reverted or modified.',
+      });
+    }
+    if (declaration.status === 'Approved' && status !== 'Paid' && status !== 'Approved') {
+      return res.status(403).json({
+        success: false,
+        message: 'Audit lock: Approved declarations cannot be reverted to Pending, Rejected, or Cancelled.',
+      });
+    }
 
     // P31: Four-eyes approval — an Admin/Manager cannot approve or pay their own declaration
     if (status === 'Approved' || status === 'Paid') {
@@ -397,10 +390,10 @@ exports.updateDeclarationStatus = async (req, res) => {
       }
     }
 
-    // P31: Receipt required above €25 threshold before approval
-    if (status === 'Approved') {
+    // P31: Receipt required above €25 threshold before approval or reimbursement
+    if (status === 'Approved' || status === 'Paid') {
       const effectiveAmount =
-        approvedAmount !== undefined && Number(approvedAmount) >= 0
+        status === 'Approved' && approvedAmount !== undefined && Number(approvedAmount) >= 0
           ? Number(approvedAmount)
           : Number(declaration.amount || 0);
       const hasReceipt =
@@ -482,7 +475,17 @@ exports.updateDeclaration = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Declaration not found' });
     }
 
-    const { role, userId, isAdmin } = getUserContext(req);
+    const { userId, canManageDeclarations } = getUserContext(req);
+    const isOwnerOrSubmitter =
+      userId &&
+      (String(declaration.employeeId || '') === String(userId) ||
+        String(declaration.submittedBy || '') === String(userId));
+    if (!canManageDeclarations && !isOwnerOrSubmitter) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not authorized to edit this declaration.',
+      });
+    }
     if (declaration.status !== 'Pending') {
       return res.status(403).json({
         success: false,
@@ -590,19 +593,31 @@ exports.deleteDeclaration = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Declaration not found' });
     }
 
-    const { role, userId, isAdmin } = getUserContext(req);
+    const { userId, canManageDeclarations } = getUserContext(req);
     if (declaration.status === 'Approved' || declaration.status === 'Paid') {
       return res.status(403).json({
         success: false,
         message: `Cannot delete a declaration that is already ${declaration.status}. Audit records are locked.`,
       });
     }
-    const isStaffOrAgent = !isAdmin;
-    if (isStaffOrAgent && declaration.status !== 'Pending') {
-      return res.status(403).json({
-        success: false,
-        message: 'You can only delete declarations that are in Pending status',
-      });
+    const isStaffOrAgent = !canManageDeclarations;
+    if (isStaffOrAgent) {
+      const isOwnerOrSubmitter =
+        userId &&
+        (String(declaration.employeeId || '') === String(userId) ||
+          String(declaration.submittedBy || '') === String(userId));
+      if (!isOwnerOrSubmitter) {
+        return res.status(403).json({
+          success: false,
+          message: 'You are not authorized to delete this declaration.',
+        });
+      }
+      if (declaration.status !== 'Pending') {
+        return res.status(403).json({
+          success: false,
+          message: 'You can only delete declarations that are in Pending status',
+        });
+      }
     }
 
     await Declaration.findByIdAndDelete(id);
