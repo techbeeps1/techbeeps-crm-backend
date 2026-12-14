@@ -221,6 +221,11 @@ exports.createLead = async (req, res) => {
     const lead = new Lead(leadData);
     const doc = await lead.save();
 
+    try {
+      const { notifyOnLeadCreated } = require('../services/notificationService');
+      await notifyOnLeadCreated(doc, req);
+    } catch (_) {}
+
     return res.status(201).json({
       success: true,
       message: "Lead created successfully",

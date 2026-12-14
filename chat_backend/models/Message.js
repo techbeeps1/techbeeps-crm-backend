@@ -8,6 +8,6 @@ const MessageSchema = new mongoose.Schema({
   read: { type: Boolean, default: false }, 
 }, {timestamps:true});
 
-const MessageModel = mongoose.model('messagecs', MessageSchema);
+const MessageModel = mongoose.models.messagecs || mongoose.model('messagecs', MessageSchema);
 
 module.exports = MessageModel;

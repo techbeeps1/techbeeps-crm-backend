@@ -54,9 +54,25 @@ app.use('/uploads', express.static(__dirname + '/uploads'));
 app.use(express.json());
 app.use(cookieParser());
 
+// Database connection middleware for serverless environments (Vercel)
+app.use(async (req, res, next) => {
+  if (req.method === 'OPTIONS' || req.path === '/chatBackend/test') {
+    return next();
+  }
+  try {
+    if (mongoose.connection.readyState !== 1) {
+      await connectToDatabase();
+    }
+    next();
+  } catch (err) {
+    return res.status(500).json({ message: 'Database connection error' });
+  }
+});
+
 // Configure CORS
 const allowedOrigins = [
   'http://localhost:5173',
+  'http://localhost:5174',
   'https://universal-movers-front.vercel.app',
   'https://universal-movers-front-3wr2.vercel.app',
 
@@ -64,11 +80,15 @@ const allowedOrigins = [
 
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (allowedOrigins.includes(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
+  const isAllowed = !origin ||
+    allowedOrigins.includes(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+    (origin && /\.vercel\.app$/.test(new URL(origin).hostname));
+  if (isAllowed) {
+    res.setHeader('Access-Control-Allow-Origin', origin || '*');
   }
   res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Correlation-ID');
   res.setHeader('Access-Control-Expose-Headers', 'X-Correlation-ID');
   if (req.method === 'OPTIONS') {
@@ -78,21 +98,43 @@ app.use((req, res, next) => {
   next();
 });
 
+const ONLINE_WINDOW_MS = 90 * 1000;
+
+function extractNormalizedUserId(decoded) {
+  if (!decoded || typeof decoded !== 'object') return null;
+  const inner = decoded.user && typeof decoded.user === 'object' ? decoded.user : {};
+  const raw = inner.id || inner.userId || inner._id || decoded.userId || decoded.id || decoded._id || null;
+  return raw ? String(raw) : null;
+}
+
 async function getUserDataFromtoken(req) {
   return new Promise((resolve, reject) => {
+    let token = null;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1]; // Get the token part
-      jwt.verify(token, jwtSecret, {}, (err, userData) => {
-        if (err) {
-          reject(new Error('Token verification failed'));
-        } else {
-          resolve(userData);
-        }
-      });
-    } else {
-      reject(new Error('No token provided'));
+      const bearer = authHeader.split(' ')[1];
+      if (bearer && bearer !== 'null' && bearer !== 'undefined') {
+        token = bearer;
+      }
     }
+    if (!token && req.cookies) {
+      const cookieTok = req.cookies.crm_token || req.cookies.token;
+      if (cookieTok && cookieTok !== 'null' && cookieTok !== 'undefined') {
+        token = cookieTok;
+      }
+    }
+    if (!token) {
+      reject(new Error('No token provided'));
+      return;
+    }
+    jwt.verify(token, jwtSecret, {}, (err, userData) => {
+      if (err) {
+        reject(new Error('Token verification failed'));
+      } else {
+        const userId = extractNormalizedUserId(userData);
+        resolve({ ...userData, userId });
+      }
+    });
   });
 }
 
@@ -105,6 +147,9 @@ app.get('/chatBackend/messages/:userId', async (req, res) => {
     const { userId } = req.params;
     const userData = await getUserDataFromtoken(req);
     const ourUserId = userData.userId;
+    if (!ourUserId) {
+      return res.status(401).json({ message: 'Unauthorized' });
+    }
     const messages = await Message.find({
       sender: { $in: [userId, ourUserId] },
       recipient: { $in: [userId, ourUserId] }
@@ -115,14 +160,121 @@ app.get('/chatBackend/messages/:userId', async (req, res) => {
   }
 });
 
+app.post('/chatBackend/messages', async (req, res) => {
+  try {
+    const userData = await getUserDataFromtoken(req);
+    const ourUserId = userData.userId;
+    if (!ourUserId) {
+      return res.status(401).json({ message: 'Unauthorized' });
+    }
+    const { recipient, text = '', file = null } = req.body || {};
+    if (!recipient || !mongoose.Types.ObjectId.isValid(recipient)) {
+      return res.status(400).json({ message: 'Valid recipient is required' });
+    }
+    if (!String(text).trim() && !file) {
+      return res.status(400).json({ message: 'Message text or file is required' });
+    }
+
+    let filename = null;
+    if (file && file.name && file.data) {
+      try {
+        const parts = String(file.name).split('.');
+        const ext = parts.length > 1 ? parts[parts.length - 1] : 'bin';
+        filename = Date.now() + '.' + ext;
+        const uploadDir = __dirname + '/uploads';
+        if (!fs.existsSync(uploadDir)) {
+          fs.mkdirSync(uploadDir, { recursive: true });
+        }
+        const bufferData = Buffer.from(String(file.data).split(',')[1] || String(file.data), 'base64');
+        fs.writeFileSync(uploadDir + '/' + filename, bufferData);
+      } catch (fileErr) {
+        filename = file.name;
+      }
+    }
+
+    const newMessage = await Message.create({
+      sender: ourUserId,
+      recipient,
+      text: String(text),
+      file: filename,
+      read: false,
+    });
+
+    await User.findByIdAndUpdate(ourUserId, { lastActiveAt: new Date() }).catch(() => {});
+    return res.status(201).json(newMessage);
+  } catch (error) {
+    const statusCode = /token/i.test(error.message) ? 401 : 500;
+    return res.status(statusCode).json({ message: error.message });
+  }
+});
+
+app.post('/chatBackend/ping', async (req, res) => {
+  try {
+    const userData = await getUserDataFromtoken(req);
+    const ourUserId = userData.userId;
+    if (!ourUserId) {
+      return res.status(401).json({ message: 'Unauthorized' });
+    }
+    const now = new Date();
+    await User.findByIdAndUpdate(ourUserId, { lastActiveAt: now }).catch(() => {});
+    const cutoff = new Date(now.getTime() - ONLINE_WINDOW_MS);
+    const activeUsers = await User.find({
+      isActive: { $ne: false },
+      isRestricted: { $ne: true },
+      lastActiveAt: { $gte: cutoff },
+    }).select('_id username').lean();
+
+    return res.json({
+      ok: true,
+      onlineUsers: activeUsers.map((u) => ({ userId: String(u._id), username: u.username || 'User' })),
+    });
+  } catch (error) {
+    return res.status(401).json({ message: error.message });
+  }
+});
+
 app.get('/chatBackend/people', async (req, res) => {
-  const users = await User.find({}, { '_id': 1, username: 1 });
-  res.json(users);
+  try {
+    try {
+      const userData = await getUserDataFromtoken(req);
+      if (userData?.userId) {
+        await User.findByIdAndUpdate(userData.userId, { lastActiveAt: new Date() }).catch(() => {});
+      }
+    } catch (_) {
+      // allow unauthenticated fallback list if called without cookie
+    }
+    const users = await User.find(
+      { isActive: { $ne: false }, isRestricted: { $ne: true } },
+      { _id: 1, username: 1, email: 1, role: 1, lastActiveAt: 1 }
+    ).lean();
+    const now = Date.now();
+    res.json(
+      users.map((u) => {
+        const lastActiveMs = u.lastActiveAt ? new Date(u.lastActiveAt).getTime() : 0;
+        return {
+          _id: String(u._id),
+          userId: String(u._id),
+          username: u.username || u.email || 'Staff',
+          email: u.email,
+          role: u.role,
+          lastActiveAt: u.lastActiveAt || null,
+          isOnline: Boolean(lastActiveMs && now - lastActiveMs <= ONLINE_WINDOW_MS),
+        };
+      })
+    );
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
 });
 
 app.post('/chatBackend/manually_message', async (req, res) => {
   try {
-    const messageData = req.body;
+    let senderId = req.body?.sender;
+    try {
+      const userData = await getUserDataFromtoken(req);
+      if (userData?.userId) senderId = userData.userId;
+    } catch (_) {}
+    const messageData = { ...req.body, ...(senderId ? { sender: senderId } : {}) };
     const newMessage = new Message(messageData);
     await newMessage.save();
     res.status(201).json(newMessage);
@@ -136,12 +288,65 @@ app.post('/chatBackend/manually_message', async (req, res) => {
 app.get('/chatBackend/notifications', async (req, res) => {
   try {
     const userData = await getUserDataFromtoken(req);
-    const unreadMessages = await Message.find({ recipient: userData.userId, read: false })
+    const ourUserId = userData.userId;
+    if (!ourUserId) {
+      return res.status(401).json({ message: 'Unauthorized' });
+    }
+    const unreadMessages = await Message.find({ recipient: ourUserId, read: false })
       .populate('sender', 'username')
-      .sort({ createdAt: -1 });
-    res.json(unreadMessages);
+      .sort({ createdAt: -1 })
+      .lean();
+
+    let systemNotifications = [];
+    if (mongoose.Types.ObjectId.isValid(ourUserId) && mongoose.connection?.db) {
+      try {
+        systemNotifications = await mongoose.connection
+          .collection('notifications')
+          .find({ recipient: new mongoose.Types.ObjectId(ourUserId), read: false })
+          .sort({ createdAt: -1 })
+          .limit(50)
+          .toArray();
+      } catch (_) {}
+    }
+
+    const mappedEvents = systemNotifications.map((n) => ({
+      _id: String(n._id),
+      kind: n.kind || 'system',
+      title: n.title,
+      text: n.message || n.title,
+      message: n.message || n.title,
+      sender: { _id: String(n.actorId || n.entityId || n._id), username: n.actorName || n.title },
+      actorName: n.actorName || 'System',
+      link: n.link || '/',
+      read: Boolean(n.read),
+      createdAt: n.createdAt,
+    }));
+
+    const mappedChat = unreadMessages.map((m) => {
+      const sId = m.sender?._id ? String(m.sender._id) : m.sender ? String(m.sender) : '';
+      const sName = m.sender?.username || 'Team Member';
+      return {
+        _id: String(m._id),
+        kind: 'chat',
+        title: `Message from ${sName}`,
+        text: m.text || (m.file ? `Attachment: ${m.file}` : 'New message'),
+        message: m.text || (m.file ? `Attachment: ${m.file}` : 'New message'),
+        sender: { _id: sId, username: sName },
+        actorName: sName,
+        link: sId ? `/communication?chat=true&sender=${sId}` : '/communication?chat=true',
+        read: Boolean(m.read),
+        createdAt: m.createdAt,
+      };
+    });
+
+    const unified = [...mappedEvents, ...mappedChat].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    res.json(unified);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    const statusCode = /token/i.test(error.message) ? 401 : 500;
+    res.status(statusCode).json({ message: error.message });
   }
 });
 
@@ -151,17 +356,28 @@ app.put('/chatBackend/messages/:messageId/markAsRead', async (req, res) => {
   try {
     const { messageId } = req.params;
     const userData = await getUserDataFromtoken(req);
+    const ourUserId = userData.userId;
     const message = await Message.findOneAndUpdate(
-      { _id: messageId, recipient: userData.userId },
+      { _id: messageId, recipient: ourUserId },
       { read: true },
       { new: true }
     );
-    if (!message) {
+    let notifUpdated = null;
+    if (!message && mongoose.Types.ObjectId.isValid(messageId) && mongoose.Types.ObjectId.isValid(ourUserId) && mongoose.connection?.db) {
+      notifUpdated = await mongoose.connection
+        .collection('notifications')
+        .findOneAndUpdate(
+          { _id: new mongoose.Types.ObjectId(messageId), recipient: new mongoose.Types.ObjectId(ourUserId) },
+          { $set: { read: true } }
+        );
+    }
+    if (!message && !notifUpdated?.value && !notifUpdated) {
       return res.status(404).json({ message: 'Message not found or you are not authorized' });
     }
     res.json({ message: 'Message marked as read' });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    const statusCode = /token/i.test(error.message) ? 401 : 500;
+    res.status(statusCode).json({ message: error.message });
   }
 });
 
@@ -386,5 +602,9 @@ async function startServer() {
   }
 }
 
-startServer();
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = app;
 

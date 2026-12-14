@@ -63,6 +63,11 @@ exports.createTask = async (req, res) => {
         const task = new Task(taskData);
         await task.save();
 
+        try {
+            const { notifyOnTaskCreated } = require('../services/notificationService');
+            await notifyOnTaskCreated(task, req);
+        } catch (_) {}
+
         const teamMembers = taskData.teamMembers;
         if (teamMembers && Array.isArray(teamMembers) && teamMembers.length > 0) {
             try {

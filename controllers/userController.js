@@ -830,7 +830,11 @@ const logoutUser = (req, res) => {
 const getSession = async (req, res) => {
   try {
     const targetId = req.user?.id || req.user?.userId || req.user?._id;
-    const user = await User.findById(targetId).select('-password');
+    const user = await User.findByIdAndUpdate(
+      targetId,
+      { lastActiveAt: new Date() },
+      { new: true }
+    ).select('-password');
     if (!user) {
       return res.status(404).json({ authenticated: false, msg: 'User not found' });
     }

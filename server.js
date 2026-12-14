@@ -146,12 +146,15 @@ require("./models/finance");
 require("./models/companyModel");
 require("./models/appSettingModel");
 require("./models/pricingSettingsModel");
+require("./models/notificationModel");
+require("./models/chatMessageModel");
 
 const emailRoutes = require("./routes/emailRoutes");
 const userRoutes = require("./routes/userRoutes");
 const leadRoutes = require("./routes/leadRoutes");
 const customerRoutes = require("./routes/customerRoutes");
-//const chatRoutes = require("./routes/chatRoutes");
+const chatHttpRoutes = require("./routes/chatHttpRoutes");
+const notificationRoutes = require("./routes/notificationRoutes");
 const financeRoutes = require("./routes/financeRoutes");
 const invoiceRoutes = require("./routes/invoiceRoutes");
 const uploadDocumentRoutes = require("./routes/uploadDocumentRoutes");
@@ -240,6 +243,9 @@ server.use("/api/task", authMiddleware, taskRoutes);
 // user routes
 server.use("/user", userRoutes);
 server.use("/email", emailRoutes)
+server.use("/api/notifications", notificationRoutes);
+server.use("/api/chat", chatHttpRoutes);
+server.use("/chatBackend", chatHttpRoutes);
 
 server.use("/customer", authMiddleware, customerRoutes);
 server.use("/invoice", authMiddleware, invoiceRoutes);

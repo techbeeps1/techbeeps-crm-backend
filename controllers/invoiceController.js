@@ -252,6 +252,11 @@ exports.invoice = async (req, res) => {
     const newInvoice = new Invoice(sanitizedBody);
     const savedInvoice = await newInvoice.save();
 
+    try {
+      const { notifyOnInvoiceCreated } = require('../services/notificationService');
+      await notifyOnInvoiceCreated(savedInvoice, req);
+    } catch (_) {}
+
     if (req.body.job) {
       try {
         const JobSchedule = require('../models/jobSchedule');
@@ -300,6 +305,10 @@ exports.invoice = async (req, res) => {
         sanitizedBody.index = undefined;
         const retryInvoice = new Invoice(sanitizedBody);
         const savedRetry = await retryInvoice.save();
+        try {
+          const { notifyOnInvoiceCreated } = require('../services/notificationService');
+          await notifyOnInvoiceCreated(savedRetry, req);
+        } catch (_) {}
         return res.status(201).json(savedRetry);
       } catch (retryErr) {
         return res.status(409).json({
