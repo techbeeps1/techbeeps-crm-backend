@@ -1,56 +1,101 @@
 const LogCommunication = require("../models/logCommunication");
 const { ObjectId } = require("mongodb");
 
+function buildEntityOrClauses(query = {}) {
+  const orClauses = [];
+  if (query.customerId && ObjectId.isValid(query.customerId)) {
+    orClauses.push({ customerId: new ObjectId(query.customerId) });
+  }
+  if (query.financeId && ObjectId.isValid(query.financeId)) {
+    orClauses.push({ financeId: new ObjectId(query.financeId) });
+  }
+  if (query.invoiceId && ObjectId.isValid(query.invoiceId)) {
+    orClauses.push({ invoiceId: new ObjectId(query.invoiceId) });
+  }
+  return orClauses;
+}
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildCommunicationTypeFilter(rawType) {
+  const normalized = String(rawType || "").trim().toLowerCase();
+  if (!normalized || normalized === "all") return null;
+  const regexFilter = { $regex: `^${escapeRegex(normalized)}$`, $options: "i" };
+  if (normalized === "email") {
+    return {
+      $or: [
+        { communicationType: regexFilter },
+        { communicationType: null },
+        { communicationType: "" },
+        { communicationType: { $exists: false } },
+      ],
+    };
+  }
+  return { communicationType: regexFilter };
+}
+
 exports.logCommunication = async (req, res) => {
   try {
-    let logCommunication = new LogCommunication();
-    if(req.body && req.body.logCommunicationFormData && req.body.logCommunicationFormData.customerId){
-      (logCommunication.communicationType = req.body.logCommunicationFormData.communicationType),
-      (logCommunication.sender = req.body.logCommunicationFormData.sender),
-      (logCommunication.date = req.body.logCommunicationFormData.date),
-      (logCommunication.message = req.body.logCommunicationFormData.message);
-      (logCommunication.customerId = new ObjectId(req.body.logCommunicationFormData.customerId));
-    }else{
-      (logCommunication.communicationType = req.body.communicationType),
-      (logCommunication.sender = req.body.sender),
-      (logCommunication.date = req.body.date),
-      (logCommunication.message = req.body.message);
-      (req.body.financeId ? logCommunication.financeId = new ObjectId(req.body.financeId): logCommunication.invoiceId = new ObjectId(req.body.invoiceId));
+    const logCommunication = new LogCommunication();
+    if (req.body && req.body.logCommunicationFormData && req.body.logCommunicationFormData.customerId) {
+      logCommunication.communicationType = req.body.logCommunicationFormData.communicationType;
+      logCommunication.sender = req.body.logCommunicationFormData.sender;
+      logCommunication.date = req.body.logCommunicationFormData.date;
+      logCommunication.message = req.body.logCommunicationFormData.message;
+      logCommunication.customerId = new ObjectId(req.body.logCommunicationFormData.customerId);
+    } else {
+      logCommunication.communicationType = req.body.communicationType;
+      logCommunication.sender = req.body.sender;
+      logCommunication.date = req.body.date;
+      logCommunication.message = req.body.message;
+      if (req.body.customerId && ObjectId.isValid(req.body.customerId)) {
+        logCommunication.customerId = new ObjectId(req.body.customerId);
+      } else if (req.body.financeId && ObjectId.isValid(req.body.financeId)) {
+        logCommunication.financeId = new ObjectId(req.body.financeId);
+      } else if (req.body.invoiceId && ObjectId.isValid(req.body.invoiceId)) {
+        logCommunication.invoiceId = new ObjectId(req.body.invoiceId);
+      }
     }
 
-    logCommunication.save().then((result) => {
-      res.status(200).json({
-        msg: "Send Successfully",
-        data: result,
-      });
+    const result = await logCommunication.save();
+    return res.status(200).json({
+      msg: "Send Successfully",
+      data: result,
     });
   } catch (err) {
-    console.log(err);
+    console.error(err);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
 
 exports.logCommunicationList = async (req, res) => {
   try {
-    const orClauses = [];
-    if (req.query.customerId && ObjectId.isValid(req.query.customerId)) {
-      orClauses.push({ customerId: new ObjectId(req.query.customerId) });
-    }
-    if (req.query.financeId && ObjectId.isValid(req.query.financeId)) {
-      orClauses.push({ financeId: new ObjectId(req.query.financeId) });
-    }
-    if (req.query.invoiceId && ObjectId.isValid(req.query.invoiceId)) {
-      orClauses.push({ invoiceId: new ObjectId(req.query.invoiceId) });
+    const orClauses = buildEntityOrClauses(req.query);
+    if (orClauses.length === 0) {
+      return res.json({
+        totalLog: 0,
+        allTotalLog: 0,
+        currentCommunicationPage: 1,
+        totalPages: 1,
+        logList: [],
+        typeCounts: { all: 0, email: 0, call: 0, sms: 0, whatsapp: 0 },
+      });
     }
 
-    const matchFilter = orClauses.length > 0 ? { $or: orClauses } : {};
+    const baseMatch = { $or: orClauses };
+    const typeFilter = buildCommunicationTypeFilter(req.query.communicationType);
+    const listMatch = typeFilter ? { $and: [baseMatch, typeFilter] } : baseMatch;
+
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const logPageSize = Math.max(1, parseInt(req.query.logPageSize, 10) || 5);
+    const logPageSize = Math.max(1, parseInt(req.query.limit || req.query.logPageSize, 10) || 5);
     const sortField = 'sender';
     const pipeline = [
-      { $match: matchFilter },
+      { $match: listMatch },
       {
-        $sort: { [sortField]: 1 },
+        $sort: { [sortField]: 1, createdAt: -1 },
       },
       {
         $skip: (page - 1) * logPageSize,
@@ -60,56 +105,65 @@ exports.logCommunicationList = async (req, res) => {
       },
     ];
 
-    const [logCommunicationList, totalLog] = await Promise.all([
+    const typeBreakdownPipeline = [
+      { $match: baseMatch },
+      {
+        $group: {
+          _id: {
+            $toLower: {
+              $ifNull: [
+                { $cond: [{ $eq: ["$communicationType", ""] }, "email", "$communicationType"] },
+                "email",
+              ],
+            },
+          },
+          count: { $sum: 1 },
+        },
+      },
+    ];
+
+    const [logCommunicationList, filteredTotalLog, typeRows] = await Promise.all([
       LogCommunication.aggregate(pipeline),
-      LogCommunication.countDocuments(matchFilter),
+      LogCommunication.countDocuments(listMatch),
+      LogCommunication.aggregate(typeBreakdownPipeline),
     ]);
 
-    res.json({
-      totalLog,
+    const typeCounts = { all: 0, email: 0, call: 0, sms: 0, whatsapp: 0 };
+    for (const row of typeRows) {
+      const count = Number(row?.count || 0);
+      typeCounts.all += count;
+      const key = String(row?._id || "email").toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(typeCounts, key)) {
+        typeCounts[key] += count;
+      }
+    }
+
+    return res.json({
+      totalLog: filteredTotalLog,
+      allTotalLog: typeCounts.all,
       currentCommunicationPage: page,
-      totalPages: Math.max(1, Math.ceil(totalLog / logPageSize)),
+      totalPages: Math.max(1, Math.ceil(filteredTotalLog / logPageSize)),
       logList: logCommunicationList,
+      typeCounts,
     });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ message: 'Server error' });
+    return res.status(500).json({ message: 'Server error' });
   }
 };
 
 
 exports.logCommunicationCount = async (req, res) => {
-  const customerId = new ObjectId(req.query.customerId);
-  const financeId = new ObjectId(req.query.financeId);
-  const invoiceId = new ObjectId(req.query.invoiceId);
   try {
-    // Use aggregation to count total log communications
-    const pipeline = [
-      {
-        $match: {
-          $or: [
-            {customerId: customerId},
-            {financeId: financeId},
-            {invoiceId: invoiceId}
-          ]
-        }
-       },
-      {
-        $group: {
-          _id: null,
-          totalLog: { $sum: 1 },
-        },
-      },
-    ];
+    const orClauses = buildEntityOrClauses(req.query);
+    if (orClauses.length === 0) {
+      return res.json({ totalLog: 0 });
+    }
 
-    const result = await LogCommunication.aggregate(pipeline);
-
-    // Extract the total count
-    const totalLog = result.length > 0 ? result[0].totalLog : 0;
-
-    res.json({ totalLog });
+    const totalLog = await LogCommunication.countDocuments({ $or: orClauses });
+    return res.json({ totalLog });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ message: "Server error" });
+    return res.status(500).json({ message: "Server error" });
   }
 };
