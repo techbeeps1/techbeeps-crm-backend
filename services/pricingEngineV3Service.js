@@ -2050,13 +2050,282 @@ function advies(S, K) {
   return best;
 }
 
+function attachSettingsVersion(obj, version) {
+  if (obj && typeof obj === 'object') {
+    Object.defineProperty(obj, '_version', {
+      value: Number(version) || 3,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return obj;
+}
+
+function buildAmountSources(S, K, b, r, version) {
+  const v = Number(version) || 3;
+  const verLabel = `v${v}`;
+  const round2 = (x) => Math.round(Number(x || 0) * 100) / 100;
+  const truckId = b.w && b.w.id ? b.w.id : (K.wagen || 'bak');
+  const labourCostKey = S.arbeid && S.arbeid.kost_modus === 'vast'
+    ? 'arbeid.kost_vast'
+    : 'arbeid.loon, arbeid.wgl';
+  const timingKey = `toeslag.${K.tijdstip || 'doordeweeks'}${K.spoed ? ', toeslag.spoed' : ''}`;
+  const bufferKey = `comm.buffer_${K.taxatie || 'video'}`;
+  const vatKey = b.regime === 'nl'
+    ? 'comm.btw'
+    : b.regime === 'buitenland'
+      ? 'internationaal.btw_buitenland'
+      : 'internationaal.btw_regime';
+
+  const items = [
+    {
+      id: 'kArbeid',
+      label: 'Base Labour Cost',
+      category: 'cost',
+      amount: round2(b.kArbeid),
+      sellingAmount: round2(b.arbeidVast),
+      sourceKey: labourCostKey,
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'kOverwerk',
+      label: 'Overtime Wage Cost',
+      category: 'cost',
+      amount: round2(b.kOverwerk),
+      sellingAmount: round2(b.kOverwerk / (1 - b.m)),
+      sourceKey: 'arbeid.dag_norm, arbeid.overwerk_pct',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'kTijdToeslag',
+      label: 'Timing Wage Cost',
+      category: 'cost',
+      amount: round2(b.kTijdToeslag),
+      sellingAmount: round2(b.kTijdToeslag / (1 - b.m)),
+      sourceKey: `arbeid.kost_toeslag.${K.tijdstip || 'doordeweeks'}`,
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'buffer',
+      label: 'Work Risk Buffer',
+      category: 'risk',
+      amount: round2(b.buffer),
+      sellingAmount: round2(b.buffer / (1 - b.m)),
+      sourceKey: bufferKey,
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'toeslagVast',
+      label: 'Timing & Rush Selling Surcharge',
+      category: 'selling',
+      amount: round2(b.toeslagVast),
+      sellingAmount: round2(b.toeslagVast),
+      sourceKey: `${timingKey}, comm.marge`,
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'hulpKost',
+      label: 'Auto-Helpers (Special Item Crew Shortfall)',
+      category: 'cost',
+      amount: round2(b.hulpKost),
+      sellingAmount: round2(b.hulpVerkoop),
+      sourceKey: 'ploeg.special_tekort, ploeg.hulp_uren, ploeg.hulp_verkoop_modus',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'truckCost',
+      label: `Truck Fleet (${b.nW}× ${truckId})`,
+      category: 'cost',
+      amount: round2(b.wg && b.wg.kost),
+      sellingAmount: round2(b.wg && b.wg.verkoopVast),
+      sourceKey: `wagens.${truckId}`,
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'liftKost',
+      label: 'External Furniture Lift',
+      category: 'cost',
+      amount: round2(b.liftKost),
+      sellingAmount: round2(b.liftVerkoop),
+      sourceKey: S.lift && S.lift.verkoop_modus === 'vast'
+        ? 'lift.kost_uur, lift.eerste_uur, lift.per_halfuur'
+        : 'lift.kost_uur',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'matKost',
+      label: 'Moving Materials',
+      category: 'cost',
+      amount: round2(b.matKost),
+      sellingAmount: round2(b.matVerkoop),
+      sourceKey: 'materiaal',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'dozenKost',
+      label: 'Box Delivery & Collection Trips',
+      category: 'cost',
+      amount: round2(b.dozenKost),
+      sellingAmount: round2(b.dozenVerkoop),
+      sourceKey: 'dozen.rit_min, dozen.rit_km, dozen.verkoop_modus',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'spKost',
+      label: 'Special Items',
+      category: 'cost',
+      amount: round2(b.spKost),
+      sellingAmount: round2(b.spVerkoop),
+      sourceKey: 'specials',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'dnKost',
+      label: 'Handyman & Disposal Services',
+      category: 'cost',
+      amount: round2(b.dnKost),
+      sellingAmount: round2(b.dnVerkoop),
+      sourceKey: 'diensten',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'douaneKost',
+      label: 'Customs & Border Clearance',
+      category: 'cost',
+      amount: round2(b.douaneKost),
+      sellingAmount: round2(b.douaneVerkoop),
+      sourceKey: 'internationaal.douane_kost, internationaal.douane_vast',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'doorbelast',
+      label: 'Pass-Through (Stop Costs, Accommodation, Insurance, Tolls)',
+      category: 'passthrough',
+      amount: round2(b.doorbelast),
+      sellingAmount: round2(b.doorbelastVerkoop),
+      sourceKey: 'reis.hotel, reis.dagvergoeding, reis.marge_op_doorbelast, verzekering.premie_pct',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'certificaat',
+      label: 'Insurance Certificate',
+      category: 'selling',
+      amount: round2(b.certificaat),
+      sellingAmount: round2(b.certificaat),
+      sourceKey: 'verzekering.certificaat_prijs',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'voorrij',
+      label: 'Fixed Call-Out Fee',
+      category: 'selling',
+      amount: round2(b.voorrij),
+      sellingAmount: round2(b.voorrij),
+      sourceKey: 'reis.voorrij',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'txKost',
+      label: 'Survey Acquisition Cost',
+      category: 'cost',
+      amount: round2(b.txKost),
+      sellingAmount: round2(b.txKost / (1 - b.m)),
+      sourceKey: `taxatie.min_${K.taxatie || 'video'}, taxatie.conversie_pct`,
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'reserve',
+      label: 'Damage Reserve',
+      category: 'risk',
+      amount: round2(b.reserve),
+      sellingAmount: round2(b.reserve / (1 - b.m)),
+      sourceKey: 'verzekering.reserve_pct',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'kost',
+      label: 'Total Cost Price (Excl. VAT)',
+      category: 'summary',
+      amount: round2(b.kost),
+      sellingAmount: round2(b.kost),
+      sourceKey: `${labourCostKey}, wagens.${truckId}, verzekering.reserve_pct`,
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'vastEx',
+      label: 'Fixed Price (Excl. VAT)',
+      category: 'summary',
+      amount: round2(r.vastEx),
+      sellingAmount: round2(r.vastEx),
+      sourceKey: 'comm.marge, comm.min_prijs, comm.afronding',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'vastShow',
+      label: 'Fixed Price (Customer Display)',
+      category: 'summary',
+      amount: round2(r.vastShow),
+      sellingAmount: round2(r.vastShow),
+      sourceKey: b.incl ? `comm.marge, ${vatKey}, comm.afronding` : 'comm.marge, comm.afronding',
+      version: v,
+      versionLabel: verLabel,
+    },
+    {
+      id: 'uurShow',
+      label: 'Hourly Indication (Customer Display)',
+      category: 'summary',
+      amount: round2(r.show(b.uurEx)),
+      sellingAmount: round2(r.show(b.uurEx)),
+      sourceKey: `tarief.verhuizer_modus, comm.min_uren, ${vatKey}`,
+      version: v,
+      versionLabel: verLabel,
+    },
+  ];
+
+  const sourceMap = {};
+  for (const it of items) {
+    sourceMap[it.id] = {
+      label: it.label,
+      amount: it.amount,
+      sellingAmount: it.sellingAmount,
+      sourceKey: it.sourceKey,
+      version: it.version,
+      versionLabel: it.versionLabel,
+    };
+  }
+  return { items, sourceMap };
+}
+
 function calc(S, K) {
   K = normalizeJobPayload(K);
   validateJobInput(K, S);
   K = Object.assign(clone(KLUS_EXTRA), K);
+  const settingsVersion = Number(S._version || S.version || 3);
   const modus = kiesModus(S, K);
   const b = calcCore(S, K, 1, modus), up = calcCore(S, K, 1.2, modus), dn = calcCore(S, K, 0.8, modus);
   const r = afronden(S, b);
+  const { items: internalBreakdown, sourceMap: amountSources } = buildAmountSources(S, K, b, r, settingsVersion);
   const mV = x => r.vastEx > 0 ? (r.vastEx - x.kost) / r.vastEx : 0;
   const mU = x => x.uurEx > 0 ? (x.uurEx - x.kost) / x.uurEx : 0;
   const extraM3 = S.meerwerk.extra_m3_modus === 'vast' ? num(S.meerwerk.extra_m3_vast) : b.tm / b.P;
@@ -2091,7 +2360,10 @@ function calc(S, K) {
     margeVast: mV(b), margeVastUp: mV(up), margeVastDn: mV(dn), margeUur: mU(b),
     uurShow: r.show(b.uurEx), uurShowUp: r.show(up.uurEx), uurShowDn: r.show(dn.uurEx),
     kostShow: b.kost, extraM3, wachtKw, opslagMnd, opslagMaanden, opslagHandling, warnings, marge: b.m,
-    modusAuto: !(K.overnachten === 'ja' || K.overnachten === 'nee')
+    modusAuto: !(K.overnachten === 'ja' || K.overnachten === 'nee'),
+    settingsVersion,
+    internalBreakdown,
+    amountSources,
   });
 }
 const fs = require('fs');
@@ -2113,7 +2385,7 @@ function getDefaultSettings() {
       cachedDefaultSettings = clone(DEFAULTS);
     }
   }
-  return clone(cachedDefaultSettings);
+  return attachSettingsVersion(clone(cachedDefaultSettings), 3);
 }
 
 async function getActiveSettingsAsync() {
@@ -2122,7 +2394,7 @@ async function getActiveSettingsAsync() {
       const PricingSettings = mongoose.model('PricingSettings');
       const activeDoc = await PricingSettings.findOne({ isActive: true }).sort({ version: -1 }).lean();
       if (activeDoc && activeDoc.settings) {
-        return clone(activeDoc.settings);
+        return attachSettingsVersion(clone(activeDoc.settings), activeDoc.version || 3);
       }
     } catch (e) {
       // Fall through to file fallback
@@ -2145,6 +2417,15 @@ async function seedDefaultSettingsIfEmpty() {
           startDate: new Date('2026-01-01'),
           isActive: true,
           settings: fileSettings,
+          auditLog: [
+            {
+              field: 'version.seeded',
+              oldValue: null,
+              newValue: 'v3 (Official Pricing Engine v3)',
+              changedByName: 'System Seed',
+              changedAt: new Date(),
+            },
+          ],
         });
         console.log('[PricingEngineV3] Seeded default version 3 settings into MongoDB.');
       }
@@ -2165,7 +2446,7 @@ function resolveSettings(overrides = null) {
       merged[k] = overrides[k];
     }
   }
-  return merged;
+  return attachSettingsVersion(merged, overrides._version || base._version || 3);
 }
 
 async function resolveSettingsAsync(overrides = null) {
@@ -2179,7 +2460,7 @@ async function resolveSettingsAsync(overrides = null) {
       merged[k] = overrides[k];
     }
   }
-  return merged;
+  return attachSettingsVersion(merged, overrides._version || base._version || 3);
 }
 
 function calculatePrice(job, settingsOverrides = null) {
@@ -2327,6 +2608,85 @@ function getSettingsDefinitions() {
 /**
  * Computes a flat list of key-level differences between two settings objects.
  */
+function validateSettings(settings) {
+  if (!settings || typeof settings !== 'object') {
+    throw new PricingValidationError('Settings object is required.', {
+      code: 'INVALID_SETTINGS',
+    });
+  }
+  const defs = getSettingsDefinitions();
+  const errors = [];
+
+  for (const def of defs) {
+    const groupVal = settings[def.key];
+    if (groupVal === undefined || groupVal === null) continue;
+    if (def.isArray || !Array.isArray(def.fields)) continue;
+
+    for (const field of def.fields) {
+      const rawVal = groupVal[field.key];
+      if (rawVal === undefined) continue;
+
+      if (field.type === 'number') {
+        if (rawVal === '' || rawVal === null || typeof rawVal === 'boolean' || isNaN(Number(rawVal)) || !Number.isFinite(Number(rawVal))) {
+          errors.push({
+            path: `${def.key}.${field.key}`,
+            label: `${def.label} — ${field.label}`,
+            value: rawVal,
+            min: field.min,
+            max: field.max,
+            message: `${def.label} → ${field.label} (${def.key}.${field.key}) must be a valid number${field.min !== undefined && field.max !== undefined ? ` between ${field.min} and ${field.max}` : ''}.`,
+          });
+          continue;
+        }
+        const n = Number(rawVal);
+        if ((field.min !== undefined && n < field.min) || (field.max !== undefined && n > field.max)) {
+          errors.push({
+            path: `${def.key}.${field.key}`,
+            label: `${def.label} — ${field.label}`,
+            value: n,
+            min: field.min,
+            max: field.max,
+            message: `${def.label} → ${field.label} (${def.key}.${field.key}) value ${n}${field.unit ? ' ' + field.unit : ''} is outside the allowed range [${field.min}, ${field.max}].`,
+          });
+        }
+      } else if (field.type === 'select' && Array.isArray(field.options) && rawVal !== '') {
+        if (!field.options.includes(rawVal)) {
+          errors.push({
+            path: `${def.key}.${field.key}`,
+            label: `${def.label} — ${field.label}`,
+            value: rawVal,
+            message: `${def.label} → ${field.label} (${def.key}.${field.key}) value "${rawVal}" is invalid. Allowed values: ${field.options.join(', ')}.`,
+          });
+        }
+      }
+    }
+  }
+
+  if (settings.ploeg && settings.ploeg.min !== undefined && settings.ploeg.max !== undefined) {
+    const minCrew = Number(settings.ploeg.min);
+    const maxCrew = Number(settings.ploeg.max);
+    if (Number.isFinite(minCrew) && Number.isFinite(maxCrew) && minCrew > maxCrew) {
+      errors.push({
+        path: 'ploeg.min',
+        label: 'Crew & Auto-Helpers — Minimum Crew Size',
+        value: minCrew,
+        message: `Crew & Auto-Helpers → Minimum Crew Size (${minCrew}) cannot exceed Maximum Crew Size (${maxCrew}).`,
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    const err = new PricingValidationError(errors[0].message, {
+      code: 'SETTINGS_OUT_OF_RANGE',
+      field: errors[0].path,
+    });
+    err.errors = errors;
+    throw err;
+  }
+
+  return { valid: true, errors: [] };
+}
+
 function diffSettings(settingsA, settingsB) {
   const diffs = [];
   function walk(a, b, prefix) {
@@ -2371,6 +2731,7 @@ function evaluateQuoteBasisAndMargin(job, overrideExVatPrice, settings = DEFAULT
   return {
     calculationBasis: {
       engineVersion: 3,
+      settingsVersion: res.settingsVersion || 3,
       calculatedAt: new Date(),
       job,
       costPriceExclVat: Math.round(res.kost * 100) / 100,
@@ -2386,6 +2747,8 @@ function evaluateQuoteBasisAndMargin(job, overrideExVatPrice, settings = DEFAULT
       truck: res.w ? res.w.id : null,
       trucks: res.nW,
       warnings: res.warnings,
+      internalBreakdown: res.internalBreakdown,
+      amountSources: res.amountSources,
     },
     marginApproval: {
       required: requiresApproval,
@@ -2445,6 +2808,7 @@ if (typeof module !== 'undefined') {
     calculateHourlyPrice,
     calculateEngineAdviceAndWarnings,
     getSettingsDefinitions,
+    validateSettings,
     diffSettings,
     evaluateQuoteBasisAndMargin,
   };

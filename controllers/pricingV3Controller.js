@@ -21,6 +21,9 @@ exports.calculatePrice = async (req, res) => {
     }
 
     const settings = await pricingEngine.resolveSettingsAsync(settingsOverrides);
+    if (settingsOverrides && typeof settingsOverrides === 'object' && Object.keys(settingsOverrides).length > 0) {
+      pricingEngine.validateSettings(settings);
+    }
     const result = pricingEngine.calc(settings, job);
 
     return res.status(200).json({
@@ -43,6 +46,9 @@ exports.calculatePrice = async (req, res) => {
         warnings: result.warnings,
         warnings_count: result.warnings.length,
         time_windows: result.vensters,
+        settings_version: result.settingsVersion || 3,
+        internal_breakdown: result.internalBreakdown || [],
+        amount_sources: result.amountSources || {},
         raw: result,
       },
     });
@@ -54,6 +60,7 @@ exports.calculatePrice = async (req, res) => {
         message: error.message,
         field: error.field,
         probe: error.probe,
+        errors: error.errors || undefined,
       });
     }
     console.error('[PricingEngineV3 Error]:', error);
@@ -77,6 +84,9 @@ exports.getAdvice = async (req, res) => {
     }
 
     const settings = await pricingEngine.resolveSettingsAsync(settingsOverrides);
+    if (settingsOverrides && typeof settingsOverrides === 'object' && Object.keys(settingsOverrides).length > 0) {
+      pricingEngine.validateSettings(settings);
+    }
     const result = pricingEngine.advies(settings, job);
 
     return res.status(200).json({
@@ -101,6 +111,7 @@ exports.getAdvice = async (req, res) => {
         message: error.message,
         field: error.field,
         probe: error.probe,
+        errors: error.errors || undefined,
       });
     }
     console.error('[PricingEngineV3 Advice Error]:', error);
@@ -131,6 +142,7 @@ exports.getDefaultSettings = async (req, res) => {
         startDate: activeDoc.startDate,
         isActive: activeDoc.isActive,
         settings: activeDoc.settings,
+        auditLog: Array.isArray(activeDoc.auditLog) ? activeDoc.auditLog : [],
       });
     }
 
@@ -250,6 +262,49 @@ exports.createVersion = async (req, res) => {
       finalSettings = pricingEngine.getDefaultSettings();
     }
 
+    try {
+      pricingEngine.validateSettings(finalSettings);
+    } catch (valErr) {
+      return res.status(400).json({
+        success: false,
+        error: valErr.code || 'SETTINGS_OUT_OF_RANGE',
+        message: valErr.message,
+        field: valErr.field,
+        errors: valErr.errors || [],
+      });
+    }
+
+    const actorId = req.user?._id || req.user?.id || null;
+    const actorName = req.user?.username || req.user?.email || req.user?.firstName || 'Admin';
+    const now = new Date();
+    const initialAuditEntries = [
+      {
+        field: cloneFromVersion ? 'version.cloned' : 'version.created',
+        oldValue: cloneFromVersion ? `v${cloneFromVersion}` : null,
+        newValue: `v${vNum} (${name || `Pricing Settings v${vNum}`})`,
+        changedBy: actorId,
+        changedByName: actorName,
+        changedAt: now,
+      },
+    ];
+
+    if (cloneFromVersion && settings && typeof settings === 'object') {
+      const sourceDoc = await PricingSettings.findOne({ version: Number(cloneFromVersion) }).lean();
+      if (sourceDoc && sourceDoc.settings) {
+        const cloneDiffs = collectAuditDiffs(sourceDoc.settings, finalSettings);
+        cloneDiffs.forEach((d) => {
+          initialAuditEntries.push({
+            field: d.field,
+            oldValue: d.oldValue,
+            newValue: d.newValue,
+            changedBy: actorId,
+            changedByName: actorName,
+            changedAt: now,
+          });
+        });
+      }
+    }
+
     const newDoc = new PricingSettings({
       version: vNum,
       name: name || `Pricing Settings v${vNum}`,
@@ -257,7 +312,8 @@ exports.createVersion = async (req, res) => {
       startDate: startDate ? new Date(startDate) : new Date(),
       isActive: isActive !== undefined ? Boolean(isActive) : false,
       settings: finalSettings,
-      createdBy: req.user?._id || req.user?.id,
+      createdBy: actorId,
+      auditLog: initialAuditEntries,
     });
 
     await newDoc.save();
@@ -339,7 +395,18 @@ exports.updateVersion = async (req, res) => {
     }
     if (settings && typeof settings === 'object') {
       const prevSnapshot = JSON.parse(JSON.stringify(doc.settings || {}));
-      const merged = pricingEngine.deepMerge(doc.settings, settings);
+      const merged = pricingEngine.deepMerge(prevSnapshot, settings);
+      try {
+        pricingEngine.validateSettings(merged);
+      } catch (valErr) {
+        return res.status(400).json({
+          success: false,
+          error: valErr.code || 'SETTINGS_OUT_OF_RANGE',
+          message: valErr.message,
+          field: valErr.field,
+          errors: valErr.errors || [],
+        });
+      }
       const settingDiffs = collectAuditDiffs(prevSnapshot, merged);
       settingDiffs.forEach((d) => {
         auditEntries.push({ field: d.field, oldValue: d.oldValue, newValue: d.newValue, changedBy: actorId, changedByName: actorName, changedAt: new Date() });
@@ -388,11 +455,41 @@ exports.activateVersion = async (req, res) => {
       });
     }
 
-    doc.isActive = true;
-    if (req.body && req.body.startDate) {
-      doc.startDate = new Date(req.body.startDate);
+    const actorId = req.user?._id || req.user?.id || null;
+    const actorName = req.user?.username || req.user?.email || req.user?.firstName || 'Admin';
+    const now = new Date();
+    const auditEntries = [];
+
+    if (!doc.isActive) {
+      auditEntries.push({
+        field: 'isActive',
+        oldValue: false,
+        newValue: true,
+        changedBy: actorId,
+        changedByName: actorName,
+        changedAt: now,
+      });
     }
-    doc.updatedBy = req.user?._id || req.user?.id;
+    if (req.body && req.body.startDate) {
+      const nextDate = new Date(req.body.startDate);
+      if (doc.startDate?.toISOString() !== nextDate.toISOString()) {
+        auditEntries.push({
+          field: 'startDate',
+          oldValue: doc.startDate || null,
+          newValue: nextDate,
+          changedBy: actorId,
+          changedByName: actorName,
+          changedAt: now,
+        });
+      }
+      doc.startDate = nextDate;
+    }
+
+    doc.isActive = true;
+    if (auditEntries.length > 0) {
+      doc.auditLog = [...(doc.auditLog || []), ...auditEntries].slice(-200);
+    }
+    doc.updatedBy = actorId;
     await doc.save();
 
     return res.status(200).json({
@@ -463,6 +560,19 @@ exports.simulateVersion = async (req, res) => {
     const draftSettings = settingsOverrides
       ? pricingEngine.deepMerge(baseDraft, settingsOverrides)
       : pricingEngine.resolveSettings(baseDraft);
+    if (settingsOverrides && typeof settingsOverrides === 'object' && Object.keys(settingsOverrides).length > 0) {
+      try {
+        pricingEngine.validateSettings(draftSettings);
+      } catch (valErr) {
+        return res.status(400).json({
+          success: false,
+          error: valErr.code || 'SETTINGS_OUT_OF_RANGE',
+          message: valErr.message,
+          field: valErr.field,
+          errors: valErr.errors || [],
+        });
+      }
+    }
 
     const sampleJobs = [
       { id: 'preset_A', label: 'A. Studio (12 m³)', job: pricingEngine.PRESETS.A },

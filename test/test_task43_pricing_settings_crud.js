@@ -21,6 +21,7 @@ async function runTask43Tests() {
   });
   console.log('[Task 43] Connected to MongoDB.');
 
+  let originalV3AuditLog = null;
   try {
     // --- TEST 1: Database Seeding & Active Settings Retrieval ---
     console.log('\n--- TEST 1: Database Seeding & Active Settings Retrieval ---');
@@ -28,6 +29,7 @@ async function runTask43Tests() {
 
     const activeV3 = await PricingSettings.findOne({ version: 3 });
     assert(activeV3, 'PricingSettings version 3 must exist in database');
+    originalV3AuditLog = JSON.parse(JSON.stringify(activeV3.auditLog || []));
     assert.strictEqual(activeV3.isActive, true, 'Version 3 must be active by default');
     assert(activeV3.settings && activeV3.settings.arbeid, 'Settings must contain arbeid block');
     assert.strictEqual(activeV3.settings.comm.marge, 15, 'Default margin must be 15%');
@@ -66,6 +68,11 @@ async function runTask43Tests() {
     assert.strictEqual(createStatus, 201, 'createVersion must return 201 Created');
     assert.strictEqual(createData.version.version, 99);
     assert.strictEqual(createData.version.settings.comm.marge, 15);
+    assert(
+      Array.isArray(createData.version.auditLog) &&
+      createData.version.auditLog.some((e) => e.field === 'version.cloned' && e.oldValue === 'v3'),
+      'createVersion must log initial clone entry in auditLog'
+    );
 
     // Test duplicate creation
     let dupStatus = 200, dupData = null;
@@ -102,6 +109,11 @@ async function runTask43Tests() {
     assert.strictEqual(docV99.settings.comm.marge, 25, 'Margin should be updated to 25%');
     assert.strictEqual(docV99.settings.arbeid.loon, 20, 'Loon should be updated to 20');
     assert.strictEqual(docV99.settings.comm.btw, 21, 'Other unedited settings must remain intact');
+    assert(
+      Array.isArray(docV99.auditLog) &&
+      docV99.auditLog.some((e) => e.field === 'comm.marge' && e.oldValue === 15 && e.newValue === 25 && e.changedByName === 'Admin' && Boolean(e.changedAt)),
+      'updateVersion must log who/when/old/new in auditLog'
+    );
     console.log(`  ✓ Updated v99 Settings: marge=${docV99.settings.comm.marge}%, loon=€${docV99.settings.arbeid.loon}`);
     console.log('✓ TEST 3 PASSED: Version settings updated with deepMerge preservation.');
 
@@ -132,6 +144,8 @@ async function runTask43Tests() {
     });
     console.log(`  Preset A under v99 (25% margin): fixed_price_shown = €${calc99Data.calculation.fixed_price_shown}`);
     assert(calc99Data.calculation.fixed_price_shown > 805, 'Price under v99 should be higher than standard €805');
+    assert.strictEqual(calc99Data.calculation.settings_version, 99, 'Calculation must expose active settings_version=99');
+    assert.strictEqual(calc99Data.calculation.amount_sources?.vastShow?.version, 99, 'Per-amount source metadata must track v99');
 
     // 4c. Switch back to Version 3
     await pricingController.activateVersion({
@@ -152,6 +166,7 @@ async function runTask43Tests() {
     });
     console.log(`  Preset A under restored v3 (15% margin): fixed_price_shown = €${calc3Data.calculation.fixed_price_shown}`);
     assert.strictEqual(calc3Data.calculation.fixed_price_shown, 805, 'Restored v3 must produce authoritative €805');
+    assert.strictEqual(calc3Data.calculation.settings_version, 3, 'Restored calculation must expose settings_version=3');
     console.log('✓ TEST 4 PASSED: Dynamic activation switching accurately alters calculation pipeline.');
 
     // --- TEST 5: List Versions and Fetch Version by Number ---
@@ -179,7 +194,11 @@ async function runTask43Tests() {
   } finally {
     console.log('\n[Cleanup] Cleaning up test version 99 and ensuring version 3 is active...');
     await PricingSettings.deleteOne({ version: 99 });
-    await PricingSettings.updateOne({ version: 3 }, { $set: { isActive: true } });
+    const restoreSet = { isActive: true };
+    if (Array.isArray(originalV3AuditLog)) {
+      restoreSet.auditLog = originalV3AuditLog.filter((e) => !(e?.changedByName === 'Admin' && e?.field === 'isActive'));
+    }
+    await PricingSettings.updateOne({ version: 3 }, { $set: restoreSet });
     console.log('[Cleanup] Done.');
     await mongoose.connection.close();
   }

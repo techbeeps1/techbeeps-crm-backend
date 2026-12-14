@@ -75,7 +75,30 @@ function validateCommercialPayload(payload = {}) {
       if (item.btw !== undefined && item.btw !== null && item.btw !== '' && !isValidTaxInput(item.btw)) {
         errors.push(`Line ${row}: tax "${item.btw}" is invalid. Use 21%, 9%, or 0% (or standard tax codes).`);
       }
+      if (item.manualOverride === true || item.manualOverride === 'true') {
+        const lineReason = String(item.manualReason || item.overrideReason || payload.overrideReason || payload.manualReason || '').trim();
+        if (!lineReason) {
+          errors.push(`Line ${row}: a manual override requires a reason (manualReason).`);
+        }
+      }
     });
+  }
+
+  const hasPerJobSettingsOverride =
+    Boolean(payload.settingsOverrides && typeof payload.settingsOverrides === 'object' && Object.keys(payload.settingsOverrides).length > 0);
+  const hasExplicitJobOverride =
+    payload.manualOverride === true ||
+    payload.manualOverride === 'true' ||
+    payload.isOverride === true ||
+    payload.priceOverride === true ||
+    (payload.overridePrice !== undefined && payload.overridePrice !== null && payload.overridePrice !== '') ||
+    hasPerJobSettingsOverride;
+
+  if (hasExplicitJobOverride) {
+    const jobReason = String(payload.overrideReason || payload.manualReason || payload.discount_description || '').trim();
+    if (!jobReason) {
+      errors.push('A per-job price or settings override requires an explanation/reason.');
+    }
   }
 
   return { valid: errors.length === 0, errors };

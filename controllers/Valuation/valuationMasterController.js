@@ -7,7 +7,7 @@ const Finance = require("../../models/finance");
 const ValuationRooms = require("../../models/Valuation/valuationRoomDetail");
 const ServiceType = require("../../models/Valuation/serviceTypeModel");
 const { validatePhoneNumber } = require("../../utils/phoneValidator");
-const { calculateCommercialTotals } = require("../../utils/moneyCalculator");
+const { calculateCommercialTotals, validateCommercialPayload } = require("../../utils/moneyCalculator");
 const { executeAcceptance } = require("../../utils/quoteAcceptanceEngine");
 
 class HttpBusinessError extends Error {
@@ -258,6 +258,21 @@ exports.valuationMaster = async (req, res) => {
 
         return payload;
       };
+
+      const offerValidation = validateCommercialPayload({
+        ...(offer || {}),
+        settingsOverrides: req.body.settingsOverrides,
+        overrideReason: offer?.overrideReason || req.body.overrideReason,
+        manualReason: offer?.manualReason || req.body.manualReason,
+      });
+      if (!offerValidation.valid) {
+        throw new HttpBusinessError(400, {
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: offerValidation.errors[0],
+          errors: offerValidation.errors,
+        });
+      }
 
       const offerPayload = sanitizeOfferPayload(offer);
 

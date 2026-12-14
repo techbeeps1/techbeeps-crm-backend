@@ -37,6 +37,8 @@ const financeSchema = new mongoose.Schema({
   discount: { type: Number, default: 0 },
   discountedPrice:{type: Number,default: 0 },
   discount_description: { type: String },
+  manualOverride: { type: Boolean, default: false },
+  overrideReason: { type: String, trim: true },
   year: { type: Number, default: () => new Date().getFullYear() },
   Status: { type: String, default: 'Draft' },
   note: { type: String },

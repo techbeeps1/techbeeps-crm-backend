@@ -352,6 +352,16 @@ exports.updateInvoice = async (req, res) => {
       });
     }
 
+    const validation = validateCommercialPayload(updatedData);
+    if (!validation.valid) {
+      return res.status(400).json({
+        success: false,
+        error: 'VALIDATION_ERROR',
+        message: validation.errors[0],
+        errors: validation.errors,
+      });
+    }
+
     let payloadToSave = await sanitizeFinancePayload(updatedData);
 
     // Task 24: Re-evaluate Engine v3 calculationBasis & marginApproval on quote update
