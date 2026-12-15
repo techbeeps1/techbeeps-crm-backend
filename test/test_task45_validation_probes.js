@@ -179,8 +179,27 @@ async function runTask45ValidationProbes() {
       errCode = e.code;
     }
     const httpRes = await runMockController(pricingController.calculatePrice, { job: k });
-    const ok = rejected && errCode === 'INVALID_TIME_WINDOW' && httpRes.status === 400 && httpRes.body.error === 'INVALID_TIME_WINDOW';
-    record(id, name, ok, `Service rejected=${rejected} (code=${errCode}), HTTP status=${httpRes.status}`);
+    const kFlat = clone(pricingEngine.PRESETS.A);
+    kFlat.venster = { van: '25:99', tot: '28:99' };
+    const httpFlatRes = await runMockController(pricingController.calculatePrice, { job: kFlat });
+    const kString = clone(pricingEngine.PRESETS.A);
+    kString.venster = { laden: '25:99' };
+    const httpStrRes = await runMockController(pricingController.calculatePrice, { job: kString });
+    const ok =
+      rejected &&
+      errCode === 'INVALID_TIME_WINDOW' &&
+      httpRes.status === 400 &&
+      httpRes.body.error === 'INVALID_TIME_WINDOW' &&
+      httpFlatRes.status === 400 &&
+      httpFlatRes.body.error === 'INVALID_TIME_WINDOW' &&
+      httpStrRes.status === 400 &&
+      httpStrRes.body.error === 'INVALID_TIME_WINDOW';
+    record(
+      id,
+      name,
+      ok,
+      `Service rejected=${rejected} (code=${errCode}), nested=${httpRes.status}, flat=${httpFlatRes.status} (${httpFlatRes.body?.error}), str=${httpStrRes.status}`
+    );
   }
 
   // --- PROBE N16-08: Unloading before loading ---
@@ -200,8 +219,29 @@ async function runTask45ValidationProbes() {
       errCode = e.code;
     }
     const httpRes = await runMockController(pricingController.calculatePrice, { job: k });
-    const ok = rejected && errCode === 'CHRONOLOGICAL_WINDOW_CONFLICT' && httpRes.status === 400 && httpRes.body.error === 'CHRONOLOGICAL_WINDOW_CONFLICT';
-    record(id, name, ok, `Service rejected=${rejected} (code=${errCode}), HTTP status=${httpRes.status}`);
+    const kAddrStr = clone(pricingEngine.PRESETS.A);
+    kAddrStr.laadadres = { venster: '14:00–16:00' };
+    kAddrStr.losadres = { venster: '09:00–11:00' };
+    const httpAddrStrRes = await runMockController(pricingController.calculatePrice, { job: kAddrStr });
+    const kAddrObj = clone(pricingEngine.PRESETS.A);
+    kAddrObj.laadadres = { venster: { van: '14:00', tot: '16:00' } };
+    kAddrObj.losadres = { venster: { van: '09:00', tot: '11:00' } };
+    const httpAddrObjRes = await runMockController(pricingController.calculatePrice, { job: kAddrObj });
+    const ok =
+      rejected &&
+      errCode === 'CHRONOLOGICAL_WINDOW_CONFLICT' &&
+      httpRes.status === 400 &&
+      httpRes.body.error === 'CHRONOLOGICAL_WINDOW_CONFLICT' &&
+      httpAddrStrRes.status === 400 &&
+      httpAddrStrRes.body.error === 'CHRONOLOGICAL_WINDOW_CONFLICT' &&
+      httpAddrObjRes.status === 400 &&
+      httpAddrObjRes.body.error === 'CHRONOLOGICAL_WINDOW_CONFLICT';
+    record(
+      id,
+      name,
+      ok,
+      `Service rejected=${rejected} (code=${errCode}), nested=${httpRes.status}, addrStr=${httpAddrStrRes.status}, addrObj=${httpAddrObjRes.status}`
+    );
   }
 
   // --- PROBE N16-09: Zero customs in fixed mode ---

@@ -112,19 +112,44 @@ exports.finance = async (req, res) => {
     }
 
     // Task 24: Authoritative pricing v3 calculationBasis snapshot & <10% margin approval check
-    if (req.body.pricingJob && typeof req.body.pricingJob === 'object') {
-      const pricingEngine = require('../services/pricingEngineV3Service');
-      const activeSettings = await pricingEngine.resolveSettingsAsync(req.body.settingsOverrides);
-      const overrideExVat = sanitizedBody.discountedPrice > 0
-        ? sanitizedBody.discountedPrice
-        : sanitizedBody.subTotal;
-      const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(
-        req.body.pricingJob,
-        overrideExVat,
-        activeSettings
-      );
-      sanitizedBody.calculationBasis = evalResult.calculationBasis;
-      sanitizedBody.marginApproval = evalResult.marginApproval;
+    let jobPayloadForBasis = req.body.pricingJob;
+    if ((!jobPayloadForBasis || typeof jobPayloadForBasis !== 'object') && sanitizedBody.job) {
+      const JobSchedule = require('../models/jobSchedule');
+      const linkedJob = await JobSchedule.findById(sanitizedBody.job).select('calculationBasis').lean();
+      if (linkedJob?.calculationBasis?.job && typeof linkedJob.calculationBasis.job === 'object') {
+        jobPayloadForBasis = linkedJob.calculationBasis.job;
+      }
+    }
+    if (jobPayloadForBasis && typeof jobPayloadForBasis === 'object') {
+      try {
+        const pricingEngine = require('../services/pricingEngineV3Service');
+        const activeSettings = await pricingEngine.resolveSettingsAsync(req.body.settingsOverrides);
+        if (req.body.settingsOverrides && typeof req.body.settingsOverrides === 'object' && Object.keys(req.body.settingsOverrides).length > 0) {
+          pricingEngine.validateSettings(activeSettings);
+        }
+        const overrideExVat = sanitizedBody.vat === 'inclusive'
+          ? calculateCommercialTotals(sanitizedBody).net
+          : Math.max(0, Number(sanitizedBody.subTotal || 0) - Number(sanitizedBody.discountedPrice || 0));
+        const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(
+          jobPayloadForBasis,
+          overrideExVat,
+          activeSettings
+        );
+        sanitizedBody.calculationBasis = evalResult.calculationBasis;
+        sanitizedBody.marginApproval = evalResult.marginApproval;
+      } catch (v3Err) {
+        if (v3Err && (v3Err.isValidationError || v3Err.name === 'PricingValidationError')) {
+          return res.status(400).json({
+            success: false,
+            error: v3Err.code || 'VALIDATION_ERROR',
+            message: v3Err.message,
+            field: v3Err.field,
+            probe: v3Err.probe,
+            errors: v3Err.errors || undefined,
+          });
+        }
+        throw v3Err;
+      }
     }
 
     let finance = new Finance(sanitizedBody);
@@ -367,14 +392,35 @@ exports.updateInvoice = async (req, res) => {
     // Task 24: Re-evaluate Engine v3 calculationBasis & marginApproval on quote update
     const jobPayload = updatedData.pricingJob || existingQuote.calculationBasis?.job;
     if (jobPayload && typeof jobPayload === 'object') {
-      const pricingEngine = require('../services/pricingEngineV3Service');
-      const activeSettings = await pricingEngine.resolveSettingsAsync(updatedData.settingsOverrides);
-      const effectiveDisc = payloadToSave.discountedPrice !== undefined ? payloadToSave.discountedPrice : existingQuote.discountedPrice;
-      const effectiveSub = payloadToSave.subTotal !== undefined ? payloadToSave.subTotal : existingQuote.subTotal;
-      const overrideExVat = effectiveDisc > 0 ? effectiveDisc : effectiveSub;
-      const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(jobPayload, overrideExVat, activeSettings);
-      payloadToSave.calculationBasis = evalResult.calculationBasis;
-      payloadToSave.marginApproval = evalResult.marginApproval;
+      try {
+        const pricingEngine = require('../services/pricingEngineV3Service');
+        const activeSettings = await pricingEngine.resolveSettingsAsync(updatedData.settingsOverrides);
+        if (updatedData.settingsOverrides && typeof updatedData.settingsOverrides === 'object' && Object.keys(updatedData.settingsOverrides).length > 0) {
+          pricingEngine.validateSettings(activeSettings);
+        }
+        const effectiveVat = payloadToSave.vat !== undefined ? payloadToSave.vat : existingQuote.vat;
+        const effectiveItems = payloadToSave.items !== undefined ? payloadToSave.items : existingQuote.items;
+        const effectiveDisc = payloadToSave.discountedPrice !== undefined ? payloadToSave.discountedPrice : existingQuote.discountedPrice;
+        const effectiveSub = payloadToSave.subTotal !== undefined ? payloadToSave.subTotal : existingQuote.subTotal;
+        const overrideExVat = effectiveVat === 'inclusive'
+          ? calculateCommercialTotals({ items: effectiveItems, vat: effectiveVat, discountedPrice: effectiveDisc }).net
+          : Math.max(0, Number(effectiveSub || 0) - Number(effectiveDisc || 0));
+        const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(jobPayload, overrideExVat, activeSettings);
+        payloadToSave.calculationBasis = evalResult.calculationBasis;
+        payloadToSave.marginApproval = evalResult.marginApproval;
+      } catch (v3Err) {
+        if (v3Err && (v3Err.isValidationError || v3Err.name === 'PricingValidationError')) {
+          return res.status(400).json({
+            success: false,
+            error: v3Err.code || 'VALIDATION_ERROR',
+            message: v3Err.message,
+            field: v3Err.field,
+            probe: v3Err.probe,
+            errors: v3Err.errors || undefined,
+          });
+        }
+        throw v3Err;
+      }
     }
 
     const updatedInvoice = await Finance.findOneAndUpdate(

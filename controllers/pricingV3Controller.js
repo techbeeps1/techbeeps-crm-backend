@@ -171,7 +171,7 @@ exports.getDefaultSettings = async (req, res) => {
 exports.listVersions = async (req, res) => {
   try {
     const versions = await PricingSettings.find()
-      .select('version name description startDate isActive createdAt updatedAt')
+      .select('version name description startDate isActive auditLog createdAt updatedAt')
       .sort({ version: -1 });
 
     return res.status(200).json({

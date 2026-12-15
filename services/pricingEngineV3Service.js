@@ -195,7 +195,7 @@ function normalizeJobStops(job) {
   };
 }
 
-function normalizeWindowEndpoint(raw) {
+function normalizeWindowEndpoint(raw, fieldContext = 'venster') {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return { van: '', tot: '' };
@@ -203,19 +203,59 @@ function normalizeWindowEndpoint(raw) {
     if (m) {
       return { van: m[1].trim(), tot: m[2].trim() };
     }
-    return { van: '', tot: '' };
+    throw new PricingValidationError(
+      `Invalid time window format for "${fieldContext}": "${trimmed}". Expected "HH:MM - HH:MM" or { van, tot }.`,
+      { code: 'INVALID_TIME_WINDOW', field: fieldContext, probe: 'N16-07' }
+    );
   }
-  if (raw && typeof raw === 'object') {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     return {
       van: raw.van ?? raw.from ?? raw.start ?? '',
       tot: raw.tot ?? raw.to ?? raw.end ?? '',
     };
+  }
+  if (raw !== undefined && raw !== null && raw !== '') {
+    throw new PricingValidationError(
+      `Invalid time window value for "${fieldContext}". Expected "HH:MM - HH:MM" or { van, tot }.`,
+      { code: 'INVALID_TIME_WINDOW', field: fieldContext, probe: 'N16-07' }
+    );
   }
   return { van: '', tot: '' };
 }
 
 function hasWindowValue(ep) {
   return Boolean(ep && (String(ep.van ?? '').trim() !== '' || String(ep.tot ?? '').trim() !== ''));
+}
+
+function assertWindowEndpointValid(ep, fieldContext) {
+  if (!ep || typeof ep !== 'object') return;
+  if (!isValidClockTime(ep.van)) {
+    throw new PricingValidationError(
+      `Invalid clock time for window "${fieldContext}.van": "${ep.van}". Expected valid 24h format HH:MM (00:00 to 23:59).`,
+      { code: 'INVALID_TIME_WINDOW', field: `${fieldContext}.van`, probe: 'N16-07' }
+    );
+  }
+  if (!isValidClockTime(ep.tot)) {
+    throw new PricingValidationError(
+      `Invalid clock time for window "${fieldContext}.tot": "${ep.tot}". Expected valid 24h format HH:MM (00:00 to 23:59).`,
+      { code: 'INVALID_TIME_WINDOW', field: `${fieldContext}.tot`, probe: 'N16-07' }
+    );
+  }
+}
+
+const KNOWN_WINDOW_OBJECT_KEYS = new Set([
+  'laden', 'loading', 'load',
+  'lossen', 'unloading', 'unload',
+  'dag', 'workingDay', 'working_day', 'workday', 'day',
+  'van', 'tot', 'from', 'to', 'start', 'end',
+]);
+
+function extractAddressWindow(addrObj, fieldPrefix) {
+  if (!addrObj || typeof addrObj !== 'object') return null;
+  const rawWin = addrObj.venster ?? addrObj.time_window ?? addrObj.timeWindow ?? addrObj.window;
+  if (rawWin === undefined || rawWin === null || rawWin === '') return null;
+  const ep = normalizeWindowEndpoint(rawWin, fieldPrefix);
+  return hasWindowValue(ep) ? ep : null;
 }
 
 function normalizeJobTimeWindows(job) {
@@ -232,33 +272,83 @@ function normalizeJobTimeWindows(job) {
   let lossen = { van: '', tot: '' };
   let dag = { van: '', tot: '' };
 
+  for (const [srcName, srcObj] of [
+    ['laadadres', job.laadadres],
+    ['laad', job.laad],
+    ['loadingAddress', job.loadingAddress],
+    ['load', job.load],
+  ]) {
+    const ep = extractAddressWindow(srcObj, `${srcName}.venster`);
+    if (ep) laden = ep;
+  }
+
+  for (const [srcName, srcObj] of [
+    ['losadres', job.losadres],
+    ['los', job.los],
+    ['unloadingAddress', job.unloadingAddress],
+    ['unload', job.unload],
+  ]) {
+    const ep = extractAddressWindow(srcObj, `${srcName}.venster`);
+    if (ep) lossen = ep;
+  }
+
   for (const rawSource of sources) {
     if (!rawSource) continue;
     if (Array.isArray(rawSource)) {
       for (const item of rawSource) {
         if (!item || typeof item !== 'object') continue;
         const k = String(item.key ?? item.type ?? item.phase ?? item.fase ?? '').trim().toLowerCase();
-        const ep = normalizeWindowEndpoint(item);
+        const ep = normalizeWindowEndpoint(item, k ? `time_windows.${k}` : 'time_windows');
         if (!hasWindowValue(ep)) continue;
         if (k === 'laden' || k === 'loading' || k === 'load') laden = ep;
         else if (k === 'lossen' || k === 'unloading' || k === 'unload') lossen = ep;
         else if (k === 'dag' || k === 'workingday' || k === 'working_day' || k === 'workday' || k === 'day') dag = ep;
+        else assertWindowEndpointValid(ep, k ? `time_windows.${k}` : 'time_windows');
+      }
+    } else if (typeof rawSource === 'string') {
+      if (rawSource.trim() !== '') {
+        const ep = normalizeWindowEndpoint(rawSource, 'venster');
+        if (hasWindowValue(ep)) dag = ep;
       }
     } else if (typeof rawSource === 'object') {
       const rawLaden = rawSource.laden ?? rawSource.loading ?? rawSource.load;
       const rawLossen = rawSource.lossen ?? rawSource.unloading ?? rawSource.unload;
       const rawDag = rawSource.dag ?? rawSource.workingDay ?? rawSource.working_day ?? rawSource.workday ?? rawSource.day;
       if (rawLaden !== undefined) {
-        const ep = normalizeWindowEndpoint(rawLaden);
+        const ep = normalizeWindowEndpoint(rawLaden, 'venster.laden');
         if (hasWindowValue(ep)) laden = ep;
       }
       if (rawLossen !== undefined) {
-        const ep = normalizeWindowEndpoint(rawLossen);
+        const ep = normalizeWindowEndpoint(rawLossen, 'venster.lossen');
         if (hasWindowValue(ep)) lossen = ep;
       }
       if (rawDag !== undefined) {
-        const ep = normalizeWindowEndpoint(rawDag);
+        const ep = normalizeWindowEndpoint(rawDag, 'venster.dag');
         if (hasWindowValue(ep)) dag = ep;
+      }
+
+      const hasDirectEndpoint = ['van', 'tot', 'from', 'to', 'start', 'end'].some(
+        (field) => rawSource[field] !== undefined
+      );
+      if (hasDirectEndpoint && rawLaden === undefined && rawLossen === undefined && rawDag === undefined) {
+        const ep = normalizeWindowEndpoint(rawSource, 'venster');
+        if (hasWindowValue(ep)) dag = ep;
+      }
+
+      for (const [subKey, subVal] of Object.entries(rawSource)) {
+        if (KNOWN_WINDOW_OBJECT_KEYS.has(subKey) || subVal === undefined || subVal === null || subVal === '') {
+          continue;
+        }
+        const isEndpointLike =
+          typeof subVal === 'string' ||
+          (typeof subVal === 'object' &&
+            ['van', 'tot', 'from', 'to', 'start', 'end'].some((field) => subVal[field] !== undefined));
+        if (isEndpointLike) {
+          const ep = normalizeWindowEndpoint(subVal, `venster.${subKey}`);
+          if (hasWindowValue(ep)) {
+            assertWindowEndpointValid(ep, `venster.${subKey}`);
+          }
+        }
       }
     }
   }

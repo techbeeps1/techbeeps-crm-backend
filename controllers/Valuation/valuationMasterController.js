@@ -219,7 +219,6 @@ exports.valuationMaster = async (req, res) => {
     }
 
     // 4️⃣ **Handle Offers (Array of Offers)** update or create idempotently
-    let finance;
     if (customerExists) {
       const sanitizeOfferPayload = (off) => {
         if (!off || typeof off !== 'object') return {};
@@ -279,17 +278,33 @@ exports.valuationMaster = async (req, res) => {
       // Attach Engine v3 calculationBasis & marginApproval when pricingJob is provided
       const incomingPricingJob = req.body.pricingJob || offer?.pricingJob || req.body.job?.pricingJob;
       if (incomingPricingJob && typeof incomingPricingJob === 'object') {
+        const mergedPricingJob = {
+          ...incomingPricingJob,
+          ...(req.body.venster ? { venster: req.body.venster } : {}),
+          ...(req.body.overnachten ? { overnachten: req.body.overnachten } : {}),
+        };
         try {
           const pricingEngine = require("../../services/pricingEngineV3Service");
           const activeSettings = await pricingEngine.resolveSettingsAsync();
-          const overrideExVat = offerPayload.discountedPrice > 0 ? offerPayload.discountedPrice : offerPayload.subTotal;
-          const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(incomingPricingJob, overrideExVat, activeSettings);
+          const overrideExVat = offerPayload.vat === 'inclusive'
+            ? calculateCommercialTotals(offerPayload).net
+            : Math.max(0, Number(offerPayload.subTotal || 0) - Number(offerPayload.discountedPrice || 0));
+          const evalResult = pricingEngine.evaluateQuoteBasisAndMargin(mergedPricingJob, overrideExVat, activeSettings);
           offerPayload.calculationBasis = evalResult.calculationBasis;
           offerPayload.marginApproval = evalResult.marginApproval;
           if (job) {
             job.calculationBasis = evalResult.calculationBasis;
           }
         } catch (v3Err) {
+          if (v3Err && (v3Err.isValidationError || v3Err.name === 'PricingValidationError')) {
+            throw new HttpBusinessError(400, {
+              success: false,
+              error: v3Err.code || 'VALIDATION_ERROR',
+              message: v3Err.message,
+              field: v3Err.field,
+              probe: v3Err.probe,
+            });
+          }
           console.warn("[ValuationMaster] Engine v3 basis evaluation skipped:", v3Err.message);
         }
       }

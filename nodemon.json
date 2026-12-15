@@ -4,6 +4,7 @@
     "middlewares",
     "models",
     "routes",
+    "services",
     "utils",
     "server.js"
   ],
