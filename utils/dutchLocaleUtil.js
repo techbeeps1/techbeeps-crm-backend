@@ -61,8 +61,14 @@ const ENUM_TRANSLATIONS = {
   storage: { nl: 'Opslagservice', en: 'Storage Service' },
   insurance: { nl: 'Transportverzekering', en: 'Transit Insurance' },
   certificate: { nl: 'Vergunningen & Ontheffingen', en: 'Permits & Certificates' },
-  Required_handymen: { nl: 'Vereiste verhuizers', en: 'Required Movers' },
-  required_handymen: { nl: 'Vereiste verhuizers', en: 'Required Movers' },
+  Required_handymen: { nl: 'Vereiste klusjesmannen', en: 'Required Handymen' },
+  required_handymen: { nl: 'Vereiste klusjesmannen', en: 'Required Handymen' },
+  Required_forman: { nl: 'Vereiste voormannen', en: 'Required Foremen' },
+  required_forman: { nl: 'Vereiste voormannen', en: 'Required Foremen' },
+  required_movers: { nl: 'Vereiste verhuizers', en: 'Required Movers' },
+  required_Packers: { nl: 'Vereiste inpakkers', en: 'Required Packers' },
+  required_packers: { nl: 'Vereiste inpakkers', en: 'Required Packers' },
+  movers: { nl: 'Verhuizers', en: 'Movers' },
   handyman: { nl: 'Verhuizers / Klusjesmannen', en: 'Movers / Handymen' },
   packers: { nl: 'Inpakkers', en: 'Packers' },
   unpackers: { nl: 'Uitpakkers', en: 'Unpackers' },
@@ -187,6 +193,61 @@ function translatePdfHtmlToDutch(html) {
   return out;
 }
 
+const DYNAMIC_LABEL_FIXES = [
+  [/^how\s+many\s+movers?\s+(?:are\s+)?need(?:ed|s)?\s*\?*$/i, 'How Many Movers Are Needed?'],
+  [/^how\s+many\s+handym[ae]n\s+(?:are\s+)?need(?:ed|s)?\s*\?*$/i, 'How Many Handymen Are Needed?'],
+  [/^how\s+many\s+packers?\s+(?:are\s+)?need(?:ed|s)?\s*\?*$/i, 'How Many Packers Are Needed?'],
+  [/^how\s+many\s+for[em]*a?n\s+(?:are\s+)?need(?:ed|s)?\s*\?*$/i, 'How Many Foremen Are Needed?'],
+];
+
+/**
+ * Normalizes dynamic template/appointment field labels for clean user-facing display.
+ * Strips double question marks, fixes typos, and converts raw snake/camel keys.
+ */
+function sanitizeDynamicLabel(label, fallbackName, locale = 'en') {
+  const raw = typeof label === 'string' ? label.trim() : '';
+  if (!raw) {
+    return formatEnumDisplay(fallbackName, locale);
+  }
+
+  if (ENUM_TRANSLATIONS[raw]) {
+    return formatEnumDisplay(raw, locale);
+  }
+
+  const collapsed = raw
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\?{2,}/g, '?')
+    .replace(/\s+\?/g, '?')
+    .trim();
+
+  for (const [pattern, replacement] of DYNAMIC_LABEL_FIXES) {
+    if (pattern.test(collapsed)) {
+      return replacement;
+    }
+  }
+
+  if (!collapsed.includes(' ') && (collapsed.includes('_') || /[a-z][A-Z]/.test(collapsed))) {
+    return formatEnumDisplay(collapsed, locale);
+  }
+
+  return collapsed.charAt(0).toUpperCase() + collapsed.slice(1);
+}
+
+/**
+ * Normalizes extraFields array items by cleaning labels while preserving internal field names.
+ */
+function normalizeExtraFields(extraFields, locale = 'en') {
+  if (!Array.isArray(extraFields)) return extraFields;
+  return extraFields.map((field) => {
+    if (!field || typeof field !== 'object') return field;
+    const plain = typeof field.toObject === 'function' ? field.toObject() : { ...field };
+    return {
+      ...plain,
+      label: sanitizeDynamicLabel(plain.label, plain.name, locale),
+    };
+  });
+}
+
 module.exports = {
   ENUM_TRANSLATIONS,
   formatEnumDisplay,
@@ -195,5 +256,7 @@ module.exports = {
   formatDutchMoney,
   isDutchCustomer,
   translatePdfHtmlToDutch,
+  sanitizeDynamicLabel,
+  normalizeExtraFields,
 };
 
