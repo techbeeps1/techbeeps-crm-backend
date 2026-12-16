@@ -1,4 +1,5 @@
 const Activity = require("../models/activityModel");
+const Email = require("../models/Email/email");
 const { extractAuthToken } = require("../middlewares/authMiddlerware");
 
 /**
@@ -57,7 +58,29 @@ exports.getAllActivities = async (req, res) => {
   const { offer } = req.query;
   try {
     const filter = offer ? { offer } : {};
-    const activities = await Activity.find(filter).sort({ date: -1 }); // Sort by date descending
+    const activities = await Activity.find(filter).sort({ date: -1 }).lean(); // Sort by date descending
+
+    const emailIds = Array.from(
+      new Set(
+        activities
+          .map((a) => a.email)
+          .filter(Boolean)
+          .map((id) => String(id))
+      )
+    );
+
+    if (emailIds.length > 0) {
+      const emailDocs = await Email.find({ _id: { $in: emailIds } })
+        .select("status errorReason deliveredAt bouncedAt bounceType sentAt")
+        .lean();
+      const emailMap = new Map(emailDocs.map((doc) => [String(doc._id), doc]));
+      for (const act of activities) {
+        if (act.email && emailMap.has(String(act.email))) {
+          act.emailMeta = emailMap.get(String(act.email));
+        }
+      }
+    }
+
     res.status(200).json(activities);
   } catch (error) {
     res.status(500).json({ message: error.message });

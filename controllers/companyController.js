@@ -3,6 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const CompanyDetails = require("../models/companyModel");
 const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { validateUploadFile, sanitizeStorageKey } = require('../utils/uploadSecurityUtil');
 
 let s3Client = null;
 if (process.env.R2_ACCOUNT_ID && process.env.R2_ACCESS_KEY_ID && process.env.R2_SECRET_ACCESS_KEY) {
@@ -26,6 +27,13 @@ const upload = multer({
   limits: {
     fileSize: 10 * 1024 * 1024, // 10MB
   },
+  fileFilter: (req, file, cb) => {
+    const check = validateUploadFile(file, { kind: 'logo' });
+    if (!check.valid) {
+      return cb(new Error(check.message));
+    }
+    return cb(null, true);
+  },
 });
 
 exports.uploadLogo = async (req, res) => {
@@ -44,7 +52,11 @@ exports.uploadLogo = async (req, res) => {
         fs.mkdirSync(uploadsDir, { recursive: true });
       }
 
-      const ext = path.extname(req.file.originalname) || '.png';
+      const typeCheck = validateUploadFile(req.file, { kind: 'logo' });
+      if (!typeCheck.valid) {
+        return res.status(400).json({ error: typeCheck.message, message: typeCheck.message });
+      }
+      const ext = typeCheck.ext || '.png';
       const localFileName = `logo_${Date.now()}${ext}`;
       fs.writeFileSync(path.join(uploadsDir, localFileName), req.file.buffer);
       fs.writeFileSync(path.join(uploadsDir, 'logo.png'), req.file.buffer);
@@ -53,13 +65,12 @@ exports.uploadLogo = async (req, res) => {
       // If R2 credentials exist, upload to Cloudflare R2 cloud storage
       if (s3Client && process.env.R2_BUCKET_NAME) {
         try {
-          const sanitizedOriginalName = (req.file.originalname || 'logo.png').replace(/[^a-zA-Z0-9._-]/g, '_');
-          const r2FileName = `logos/${Date.now()}_${sanitizedOriginalName}`;
+          const r2FileName = sanitizeStorageKey(req.file.originalname || 'logo.png', 'logos');
           const uploadParams = {
             Bucket: process.env.R2_BUCKET_NAME,
             Key: r2FileName,
             Body: req.file.buffer,
-            ContentType: req.file.mimetype || 'image/png',
+            ContentType: typeCheck.mime || 'image/png',
           };
           const command = new PutObjectCommand(uploadParams);
           await s3Client.send(command);

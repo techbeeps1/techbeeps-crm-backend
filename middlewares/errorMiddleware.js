@@ -101,7 +101,140 @@ function errorMiddleware(err, req, res, next) {
   return res.status(statusCode).json(responsePayload);
 }
 
+const SENSITIVE_ERROR_PATTERN =
+  /(mongodb(\+srv)?:\/\/|MONGO_URI|E11000|CRMatlas|MongoServerError|Cast to ObjectId|node_modules[\\/]|at\s+[^\s]+\s+\([^)]+:\d+:\d+\)|[A-Za-z]:\\[^\s]+|\/var\/task\/[^\s]+)/i;
+
+function scrubSensitiveString(text, fallback = 'An unexpected internal server error occurred.') {
+  if (typeof text !== 'string') return fallback;
+  if (SENSITIVE_ERROR_PATTERN.test(text)) {
+    return fallback;
+  }
+  return text;
+}
+
+/**
+ * Recursively strips stack traces, raw Error instances, and sensitive internal details
+ * from error response objects (status >= 400).
+ */
+function sanitizeErrorResponsePayload(payload, statusCode = 500, correlationId = null) {
+  const isServerErr = statusCode >= 500;
+  const genericMsg = 'An unexpected internal server error occurred.';
+
+  if (payload === null || payload === undefined) {
+    return isServerErr ? { error: 'INTERNAL_SERVER_ERROR', message: genericMsg, correlationId } : payload;
+  }
+
+  if (payload instanceof Error) {
+    const sanitized = sanitizeDatabaseError(payload);
+    return {
+      success: false,
+      error: sanitized.error,
+      message: sanitized.message,
+      msg: sanitized.message,
+      correlationId,
+    };
+  }
+
+  if (typeof payload === 'string') {
+    if (isServerErr) {
+      return scrubSensitiveString(payload, genericMsg);
+    }
+    return payload;
+  }
+
+  if (typeof payload !== 'object' || Array.isArray(payload)) {
+    return payload;
+  }
+
+  const clean = { ...payload };
+  delete clean.stack;
+  if (isServerErr) {
+    delete clean.details;
+  }
+
+  if (clean.error instanceof Error) {
+    const sanitized = sanitizeDatabaseError(clean.error);
+    clean.error = sanitized.error;
+    if (!clean.message || isServerErr) {
+      clean.message = sanitized.message;
+    }
+  } else if (clean.error && typeof clean.error === 'object') {
+    delete clean.error.stack;
+    if (isServerErr) {
+      clean.error = 'INTERNAL_SERVER_ERROR';
+    }
+  } else if (typeof clean.error === 'string' && isServerErr) {
+    clean.error = scrubSensitiveString(clean.error, 'INTERNAL_SERVER_ERROR');
+  }
+
+  if (typeof clean.message === 'string' && isServerErr) {
+    clean.message = scrubSensitiveString(clean.message, genericMsg);
+  }
+  if (typeof clean.msg === 'string' && isServerErr) {
+    clean.msg = scrubSensitiveString(clean.msg, genericMsg);
+  }
+
+  if (isServerErr && correlationId && clean.correlationId === undefined) {
+    clean.correlationId = correlationId;
+  }
+
+  return clean;
+}
+
+/**
+ * Defense-in-depth middleware: ensures NO route or controller can accidentally leak
+ * stack traces, raw Error objects, or database/filesystem internals on error responses.
+ */
+function responseErrorSanitizerMiddleware(req, res, next) {
+  const origJson = res.json.bind(res);
+  const origSend = res.send.bind(res);
+
+  res.json = function sanitizedJson(body) {
+    if (res.statusCode >= 400) {
+      const correlationId = req.correlationId || req.headers?.['x-correlation-id'] || null;
+      return origJson(sanitizeErrorResponsePayload(body, res.statusCode, correlationId));
+    }
+    return origJson(body);
+  };
+
+  res.send = function sanitizedSend(body) {
+    if (res.statusCode >= 500 && typeof body === 'string') {
+      return origSend(scrubSensitiveString(body, 'An unexpected internal server error occurred.'));
+    }
+    return origSend(body);
+  };
+
+  return next();
+}
+
+/**
+ * Helper for controller catch blocks: logs full error on server and returns
+ * a sanitized client response without stack traces or internal details.
+ */
+function sendSafeError(res, req, err, fallbackMessage = 'An unexpected internal server error occurred.') {
+  const correlationId = req?.correlationId || req?.headers?.['x-correlation-id'] || null;
+  console.error(`[SafeError] [Correlation: ${correlationId}]`, err);
+
+  const { statusCode, error, message, errors } = sanitizeDatabaseError(err);
+  const finalMessage = statusCode >= 500 && fallbackMessage ? fallbackMessage : message;
+
+  const payload = {
+    success: false,
+    error,
+    message: finalMessage,
+    msg: finalMessage,
+    correlationId,
+  };
+  if (errors && errors.length > 0) {
+    payload.errors = errors;
+  }
+  return res.status(statusCode).json(payload);
+}
+
 module.exports = {
   sanitizeDatabaseError,
   errorMiddleware,
+  sanitizeErrorResponsePayload,
+  responseErrorSanitizerMiddleware,
+  sendSafeError,
 };

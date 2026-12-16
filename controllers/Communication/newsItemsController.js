@@ -162,7 +162,7 @@ exports.newsItemsList = async (req, res) => {
     });
   } catch (err) {
     console.error("[newsItemsList error]", err);
-    return res.status(500).json({ success: false, message: 'Server error', error: err.message });
+    return res.status(500).json({ success: false, message: 'Server error' });
   }
 };
 
@@ -203,7 +203,6 @@ exports.deleteNewsItem = async (req, res) => {
       status: false,
       msg: "Internal server error",
       data: null,
-      error: err.message,
     });
   }
 };

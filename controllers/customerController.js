@@ -83,8 +83,8 @@ exports.getHeadAddress = async (req, res) => {
 
 
   } catch (error) {
-   
-    res.status(500).json({ error: 'Failed to retrieve head address', error: error.message });
+    console.error('Error retrieving head address:', error);
+    res.status(500).json({ error: 'Failed to retrieve head address' });
   }
 };
 
@@ -443,7 +443,7 @@ exports.editCustomer = async (req, res) => {
         error: messages.join(', ') || 'Validation failed for customer data.',
       });
     }
-    res.status(500).json({ error: err.message || 'Internal server error during customer update.' });
+    res.status(500).json({ error: 'Internal server error during customer update.' });
   }
 };
 

@@ -13,8 +13,8 @@ const sendEmail = async (req, res) => {
     const savedEmail = await newEmail.save();
     res.status(201).json(savedEmail);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Error sending email', error });
+    console.error('Error sending email:', error);
+    res.status(500).json({ message: 'Error sending email' });
   }
 };
 
@@ -27,8 +27,8 @@ const getEmailById = async (req, res) => {
     }
     res.status(200).json(email);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Error fetching email', error });
+    console.error('Error fetching email:', error);
+    res.status(500).json({ message: 'Error fetching email' });
   }
 };
 
@@ -45,8 +45,8 @@ const updateEmail = async (req, res) => {
     }
     res.status(200).json(updatedEmail);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Error updating email', error });
+    console.error('Error updating email:', error);
+    res.status(500).json({ message: 'Error updating email' });
   }
 };
 
@@ -59,8 +59,8 @@ const deleteEmail = async (req, res) => {
     }
     res.status(200).json({ message: 'Email deleted successfully' });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Error deleting email', error });
+    console.error('Error deleting email:', error);
+    res.status(500).json({ message: 'Error deleting email' });
   }
 };
 
@@ -104,7 +104,7 @@ const getEmails = async (req, res) => {
     res.status(200).json({ emails, totalEmails });
   } catch (error) {
     console.error('Error fetching emails:', error);
-    res.status(500).json({ message: 'Error fetching emails', error: error.message });
+    res.status(500).json({ message: 'Error fetching emails' });
   }
 };
 

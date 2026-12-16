@@ -564,7 +564,8 @@ exports.createDocumentTemplate = async (req, res) => {
         await newTemplate.save();
         res.status(201).json({ message: 'Document template created successfully', newTemplate });
     } catch (error) {
-        res.status(500).json({ message: 'Error creating document template', error });
+        console.error('Error creating document template:', error);
+        res.status(500).json({ message: 'Error creating document template' });
     }
 };
 
@@ -597,9 +598,9 @@ exports.getDocumentTemplates = async (req, res) => {
         res.status(200).json(templates);
 
     } catch (error) {
+        console.error('Error fetching document templates:', error);
         res.status(500).json({
             message: "Error fetching document templates",
-            error: error.message
         });
     }
 };
@@ -613,7 +614,8 @@ exports.getDocumentTemplateById = async (req, res) => {
         }
         res.status(200).json(template);
     } catch (error) {
-        res.status(500).json({ message: 'Error fetching document template', error });
+        console.error('Error fetching document template:', error);
+        res.status(500).json({ message: 'Error fetching document template' });
     }
 };
 exports.updateDocumentTemplate = async (req, res) => {
@@ -629,7 +631,8 @@ exports.updateDocumentTemplate = async (req, res) => {
         );
         res.status(200).json({ message: 'Document template updated successfully', updatedTemplate });
     } catch (error) {
-        res.status(500).json({ message: 'Error updating document template', error });
+        console.error('Error updating document template:', error);
+        res.status(500).json({ message: 'Error updating document template' });
     }
 };
 
@@ -639,6 +642,7 @@ exports.deleteDocumentTemplate = async (req, res) => {
         await DocumentTemplate.findByIdAndDelete(id);
         res.status(200).json({ message: 'Document template deleted successfully' });
     } catch (error) {
-        res.status(500).json({ message: 'Error deleting document template', error });
+        console.error('Error deleting document template:', error);
+        res.status(500).json({ message: 'Error deleting document template' });
     }
 };

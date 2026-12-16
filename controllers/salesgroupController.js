@@ -31,7 +31,8 @@ exports.addSalesGroup = async (req, res) => {
 
         res.status(201).json({ message: 'Sales group added successfully', data: salesGroup });
     } catch (error) {
-        res.status(500).json({ message: 'Error adding sales group', error });
+        console.error('Error adding sales group:', error);
+        res.status(500).json({ message: 'Error adding sales group' });
     }
 };
 
@@ -60,7 +61,8 @@ exports.getSalesGroups = async (req, res) => {
 
         res.status(200).json(salesGroups);
     } catch (error) {
-        res.status(500).json({ message: 'Error fetching sales groups', error });
+        console.error('Error fetching sales groups:', error);
+        res.status(500).json({ message: 'Error fetching sales groups' });
     }
 };
 
@@ -91,7 +93,8 @@ exports.updateSalesGroup = async (req, res) => {
 
         res.status(200).json({ message: 'Sales group updated successfully', data: salesGroup });
     } catch (error) {
-        res.status(500).json({ message: 'Error updating sales group', error });
+        console.error('Error updating sales group:', error);
+        res.status(500).json({ message: 'Error updating sales group' });
     }
 };
 
@@ -114,7 +117,8 @@ exports.deleteSalesGroup = async (req, res) => {
 
         res.status(200).json({ message: 'Sales group deleted successfully' });
     } catch (error) {
-        res.status(500).json({ message: 'Error deleting sales group', error });
+        console.error('Error deleting sales group:', error);
+        res.status(500).json({ message: 'Error deleting sales group' });
     }
 };
 
@@ -141,7 +145,8 @@ exports.addMultipleSalesGroups = async (req, res) => {
             insertedGroups,
         });
     } catch (error) {
-        res.status(500).json({ message: 'Error adding sales groups', error });
+        console.error('Error adding sales groups:', error);
+        res.status(500).json({ message: 'Error adding sales groups' });
     }
 };
 

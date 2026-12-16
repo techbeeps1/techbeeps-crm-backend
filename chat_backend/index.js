@@ -49,10 +49,12 @@ connectToDatabase();
 const jwtSecret = process.env.JWT_SECRET;
 const bcryptSalt = bcrypt.genSaltSync(10);
 
+const { responseErrorSanitizerMiddleware } = require('../middlewares/errorMiddleware');
 const app = express();
 app.use('/uploads', express.static(__dirname + '/uploads'));
 app.use(express.json());
 app.use(cookieParser());
+app.use(responseErrorSanitizerMiddleware);
 
 // Database connection middleware for serverless environments (Vercel)
 app.use(async (req, res, next) => {
@@ -263,7 +265,8 @@ app.get('/chatBackend/people', async (req, res) => {
       })
     );
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Error fetching chat people:', error);
+    res.status(500).json({ message: 'Failed to fetch chat contacts' });
   }
 });
 
@@ -279,7 +282,8 @@ app.post('/chatBackend/manually_message', async (req, res) => {
     await newMessage.save();
     res.status(201).json(newMessage);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    console.error('Error saving manual chat message:', error);
+    res.status(500).json({ error: 'Failed to send chat message' });
   }
 });
 

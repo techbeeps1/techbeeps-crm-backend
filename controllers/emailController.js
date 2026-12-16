@@ -81,7 +81,8 @@ exports.sendOtp = async (req, res) => {
         await transporter.sendMail(mailOptions);
         res.status(200).json({ message: 'OTP sent to your email' });
     } catch (error) {
-        res.status(500).json({ message: 'Error sending OTP', error });
+        console.error("Error sending OTP:", error);
+        res.status(500).json({ message: 'Error sending OTP' });
     }
 };
 
@@ -107,7 +108,8 @@ exports.verifyOtp = async (req, res) => {
             return res.status(400).json({ message: 'Invalid or expired OTP' });
         }
     } catch (error) {
-        res.status(500).json({ message: 'Error verifying OTP', error });
+        console.error("Error verifying OTP:", error);
+        res.status(500).json({ message: 'Error verifying OTP' });
     }
 };
 
@@ -236,7 +238,7 @@ exports.sendEmail = async (req, res) => {
         });
     } catch (error) {
         console.error("Error in sending mail:", error);
-        res.status(500).json({ success: false, message: "Error in sending mail: " + error.message });
+        res.status(500).json({ success: false, message: "Failed to send email. Please try again." });
     }
 };
 
@@ -303,19 +305,45 @@ exports.handleDeliveryStatusWebhook = async (req, res) => {
             return res.status(401).json({ success: false, message: 'Unauthorized: EMAIL_WEBHOOK_SECRET or Admin auth required' });
         }
 
-        const { messageId, eventId, emailId, event, status, reason, bounceType } = req.body || {};
-        const normalizedEvent = String(event || status || '').trim().toLowerCase();
-        if (!['delivered', 'bounce', 'bounced', 'failed', 'dropped', 'spamreport'].includes(normalizedEvent)) {
+        const payload = Array.isArray(req.body) ? (req.body[0] || {}) : (req.body || {});
+        const rawMessageId = payload.messageId || payload['message-id'] || payload.MessageID || payload.smtpId;
+        const { eventId, emailId, bounceType } = payload;
+        const reason = payload.reason || payload.description || payload.response || payload.diagnosticCode;
+        const normalizedEvent = String(payload.event || payload.status || payload.notificationType || '').trim().toLowerCase();
+
+        const DELIVERED_EVENTS = ['delivered'];
+        const FAILED_EVENTS = [
+            'bounce',
+            'bounced',
+            'hard_bounce',
+            'soft_bounce',
+            'failed',
+            'dropped',
+            'blocked',
+            'spamreport',
+            'spam',
+            'invalid_email',
+            'rejected',
+        ];
+
+        if (!DELIVERED_EVENTS.includes(normalizedEvent) && !FAILED_EVENTS.includes(normalizedEvent)) {
             return res.status(400).json({ success: false, message: 'Unsupported delivery event type' });
         }
 
-        const query = emailId
-            ? { _id: emailId }
-            : eventId
-            ? { eventId }
-            : messageId
-            ? { 'deliveryResult.messageId': messageId }
-            : null;
+        let query = null;
+        if (emailId) {
+            if (!mongoose.Types.ObjectId.isValid(emailId)) {
+                return res.status(400).json({ success: false, message: 'Invalid emailId' });
+            }
+            query = { _id: emailId };
+        } else if (eventId) {
+            query = { eventId: String(eventId).trim() };
+        } else if (rawMessageId) {
+            const trimmedId = String(rawMessageId).trim();
+            const bareId = trimmedId.replace(/^<|>$/g, '');
+            const candidates = Array.from(new Set([trimmedId, bareId, `<${bareId}>`]));
+            query = { 'deliveryResult.messageId': { $in: candidates } };
+        }
 
         if (!query) {
             return res.status(400).json({ success: false, message: 'Provide messageId, eventId, or emailId' });
@@ -326,7 +354,9 @@ exports.handleDeliveryStatusWebhook = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Email log record not found' });
         }
 
-        if (normalizedEvent === 'delivered') {
+        const wasAlreadyFailed = emailDoc.status === 'FAILED';
+
+        if (DELIVERED_EVENTS.includes(normalizedEvent)) {
             emailDoc.status = 'DELIVERED';
             emailDoc.deliveredAt = new Date();
         } else {
@@ -337,12 +367,64 @@ exports.handleDeliveryStatusWebhook = async (req, res) => {
         }
         await emailDoc.save();
 
+        // Sync Appointment.notificationLog entries linked to this outbox email
+        try {
+            const Appointment = require('../models/appointmentModel');
+            await Appointment.updateMany(
+                { 'notificationLog.outboxId': emailDoc._id },
+                {
+                    $set: {
+                        'notificationLog.$.status': emailDoc.status === 'DELIVERED' ? 'Delivered' : 'Failed',
+                    },
+                }
+            );
+        } catch (apptSyncErr) {
+            console.warn('Appointment notificationLog sync warning:', apptSyncErr.message);
+        }
+
+        // Sync Activity timeline entries linked to this outbox email
+        try {
+            const Activity = require('../models/activityModel');
+            await Activity.updateMany(
+                { email: emailDoc._id },
+                {
+                    $set: {
+                        status: emailDoc.status === 'DELIVERED' ? 'delivered' : 'error',
+                    },
+                }
+            );
+        } catch (actSyncErr) {
+            console.warn('Activity status sync warning:', actSyncErr.message);
+        }
+
+        // Record bounce in LogCommunication once if linked to an invoice/quote/customer
+        if (emailDoc.status === 'FAILED' && !wasAlreadyFailed && (emailDoc.offer || mongoose.Types.ObjectId.isValid(emailDoc.customer))) {
+            try {
+                const LogCommunication = require('../models/logCommunication');
+                const commDoc = {
+                    communicationType: 'Email',
+                    sender: 'System (Delivery Webhook)',
+                    date: new Date(),
+                    message: `Email delivery failed/bounced (${emailDoc.bounceType || 'BOUNCE'}) to ${emailDoc.recipient}: ${emailDoc.errorReason || 'Delivery failed'}`,
+                };
+                if (emailDoc.offer) commDoc.invoiceId = emailDoc.offer;
+                if (emailDoc.customer && mongoose.Types.ObjectId.isValid(emailDoc.customer)) {
+                    commDoc.customerId = new mongoose.Types.ObjectId(emailDoc.customer);
+                }
+                await LogCommunication.create(commDoc);
+            } catch (logSyncErr) {
+                console.warn('LogCommunication bounce sync warning:', logSyncErr.message);
+            }
+        }
+
         return res.json({
             success: true,
             emailId: emailDoc._id,
             status: emailDoc.status,
             deliveredAt: emailDoc.deliveredAt,
             bouncedAt: emailDoc.bouncedAt,
+            bounceType: emailDoc.bounceType,
+            errorReason: emailDoc.errorReason,
         });
     } catch (error) {
         console.error('Error in handleDeliveryStatusWebhook:', error);

@@ -210,7 +210,7 @@ const loginUser = async (req, res) => {
       (err, token) => {
         if (err) {
           console.error('[loginUser jwt.sign error]', err);
-          return res.status(500).json({ msg: "Server error", details: err.message });
+          return res.status(500).json({ msg: "Server error" });
         }
         const userObj = user.toObject ? user.toObject() : { ...(user._doc || user) };
         delete userObj.password;
@@ -232,7 +232,7 @@ const loginUser = async (req, res) => {
     );
   } catch (err) {
     console.error('[loginUser error]', err);
-    return res.status(500).json({ msg: "Server error", details: err.message });
+    return res.status(500).json({ msg: "Server error" });
   }
 };
 

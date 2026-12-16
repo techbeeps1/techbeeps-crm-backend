@@ -1,6 +1,11 @@
+const mongoose = require("mongoose");
 const Document = require("../models/document");
 const { S3Client, GetObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+const {
+  extractSafeStorageKey,
+  canAccessDocument,
+} = require("../utils/uploadSecurityUtil");
 
 // Cloudflare R2 Client (Private Bucket configuration)
 const s3Client = new S3Client({
@@ -12,6 +17,13 @@ const s3Client = new S3Client({
     secretAccessKey: (process.env.R2_SECRET_ACCESS_KEY || '').trim(),
   },
 });
+
+function getCappedPresignedExpiry(defaultSeconds = 900) {
+  const parsed = parseInt(process.env.R2_PRESIGNED_EXPIRES_IN, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return defaultSeconds;
+  // Cap presigned URL TTL to max 1 hour (3600s) for security
+  return Math.min(3600, Math.max(30, parsed));
+}
 
 // Upload Document (Store private key rather than leaking raw public URLs)
 exports.uploadDocument = async (req, res) => {
@@ -69,31 +81,37 @@ exports.documentList = async (req, res) => {
 
     const filter = customer
       ? { customer }
-      : { email, isEmployee };
+      : (email && isEmployee ? { email: String(email).trim(), isEmployee: String(isEmployee) } : null);
+
+    if (!filter) {
+      return res.status(400).json({ message: "Missing customer or employee filter" });
+    }
 
     const rawDocs = await Document.find(filter).lean();
 
-    const expiresIn = parseInt(process.env.R2_PRESIGNED_EXPIRES_IN, 10) || 900; // 15 mins default
+    const expiresIn = getCappedPresignedExpiry(900);
     const isR2Configured = Boolean(process.env.R2_BUCKET_NAME && process.env.R2_ACCESS_KEY_ID);
 
     const documentList = await Promise.all(
       rawDocs.map(async (doc) => {
-        const key = doc.name || (doc.path && !doc.path.startsWith('http') ? doc.path : (doc.path ? doc.path.split('/').pop() : null));
+        const key = extractSafeStorageKey(doc);
         let presignedUrl = null;
         if (key && isR2Configured) {
           try {
+            const safeDownloadName = String(doc.fileName || key.split('/').pop() || 'document').replace(/["\r\n]/g, '_');
             const command = new GetObjectCommand({
               Bucket: process.env.R2_BUCKET_NAME,
               Key: key,
+              ResponseContentDisposition: `attachment; filename="${safeDownloadName}"`,
             });
             presignedUrl = await getSignedUrl(s3Client, command, { expiresIn });
           } catch (e) {
-            // Ignore signing error for individual document
+            // Ignore signing error for individual document; do not fall back to raw URL
           }
         }
         return {
           ...doc,
-          presignedUrl: presignedUrl || doc.path,
+          presignedUrl,
           isPrivate: true,
         };
       })
@@ -112,24 +130,37 @@ exports.documentList = async (req, res) => {
   }
 };
 
-// Generates an on-demand presigned URL for an authenticated document request (UM3-037)
+// Generates an on-demand presigned URL for an authenticated & authorized document request (UM3-037)
 exports.getPresignedUrl = async (req, res) => {
   const { id } = req.params;
   try {
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid document ID" });
+    }
     const document = await Document.findById(id);
     if (!document) {
       return res.status(404).json({ message: "Document not found" });
     }
 
-    const key = document.name || (document.path && !document.path.startsWith('http') ? document.path : (document.path ? document.path.split('/').pop() : null));
+    if (!req.user) {
+      return res.status(401).json({ message: "Authentication required" });
+    }
+    const allowed = await canAccessDocument(req.user, document, "read");
+    if (!allowed) {
+      return res.status(403).json({ message: "Not authorized to access this document" });
+    }
+
+    const key = extractSafeStorageKey(document);
     if (!key) {
       return res.status(404).json({ message: "Document storage key not found" });
     }
 
-    const expiresIn = parseInt(process.env.R2_PRESIGNED_EXPIRES_IN, 10) || 900;
+    const expiresIn = getCappedPresignedExpiry(900);
+    const safeDownloadName = String(document.fileName || key.split('/').pop() || 'document').replace(/["\r\n]/g, '_');
     const command = new GetObjectCommand({
       Bucket: process.env.R2_BUCKET_NAME,
       Key: key,
+      ResponseContentDisposition: `attachment; filename="${safeDownloadName}"`,
     });
 
     const presignedUrl = await getSignedUrl(s3Client, command, { expiresIn });
@@ -145,20 +176,55 @@ exports.getPresignedUrl = async (req, res) => {
     console.error("Error generating presigned URL:", error);
     return res.status(500).json({
       message: "Error generating presigned URL",
-      error: error.message,
     });
   }
 };
 
 
-// Download File
+// Download File (Restricted: only signs keys backed by an authorized Document record in MongoDB)
 exports.downloadFile = async (req, res) => {
-  const { filename } = req.params;
+  const rawFilename = String(req.params.filename || '').trim();
 
   try {
+    if (!req.user) {
+      return res.status(401).json({ message: "Authentication required" });
+    }
+    if (!rawFilename || rawFilename.includes('..') || rawFilename.includes('\\')) {
+      return res.status(400).json({ message: "Invalid document key" });
+    }
+
+    const normalized = rawFilename.replace(/^\/+/, '');
+    const candidates = Array.from(new Set([
+      normalized,
+      normalized.startsWith('documents/') ? normalized : `documents/${normalized}`,
+    ]));
+
+    const document = await Document.findOne({
+      $or: [
+        { name: { $in: candidates } },
+        { path: { $in: candidates } },
+      ],
+    });
+
+    if (!document) {
+      return res.status(404).json({ message: "Document not found" });
+    }
+
+    const allowed = await canAccessDocument(req.user, document, "read");
+    if (!allowed) {
+      return res.status(403).json({ message: "Not authorized to download this document" });
+    }
+
+    const safeKey = extractSafeStorageKey(document);
+    if (!safeKey) {
+      return res.status(404).json({ message: "Document storage key not found" });
+    }
+
+    const safeDownloadName = String(document.fileName || safeKey.split('/').pop() || 'document').replace(/["\r\n]/g, '_');
     const command = new GetObjectCommand({
       Bucket: process.env.R2_BUCKET_NAME,
-      Key: filename,
+      Key: safeKey,
+      ResponseContentDisposition: `attachment; filename="${safeDownloadName}"`,
     });
 
     // Signed URL valid for 60 seconds
@@ -175,7 +241,6 @@ exports.downloadFile = async (req, res) => {
 
     return res.status(500).json({
       message: "Error downloading file",
-      error: error.message,
     });
   }
 };
@@ -186,6 +251,13 @@ exports.deleteDocument = async (req, res) => {
   const documentId = req.params.id;
 
   try {
+    if (!req.user) {
+      return res.status(401).json({ message: "Authentication required" });
+    }
+    if (!mongoose.Types.ObjectId.isValid(documentId)) {
+      return res.status(400).json({ message: "Invalid document ID" });
+    }
+
     const document = await Document.findById(documentId);
 
     if (!document) {
@@ -194,11 +266,19 @@ exports.deleteDocument = async (req, res) => {
       });
     }
 
-    // Delete file from Cloudflare R2
-    if (document.name) {
+    const allowed = await canAccessDocument(req.user, document, "delete");
+    if (!allowed) {
+      return res.status(403).json({
+        message: "Not authorized to delete this document",
+      });
+    }
+
+    // Delete file from Cloudflare R2 using validated key
+    const safeKey = extractSafeStorageKey(document);
+    if (safeKey) {
       const command = new DeleteObjectCommand({
         Bucket: process.env.R2_BUCKET_NAME,
-        Key: document.name,
+        Key: safeKey,
       });
 
       await s3Client.send(command);
@@ -216,7 +296,6 @@ exports.deleteDocument = async (req, res) => {
 
     return res.status(500).json({
       message: "Server error",
-      error: err.message,
     });
   }
 };

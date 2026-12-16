@@ -507,7 +507,7 @@ exports.invoiceDetail = async (req, res) => {
     res.json({ invoice: invoiceObj });
   } catch (err) {
     console.error('invoiceDetail error:', err);
-    res.status(500).json({ message: "Server error", error: err.message, stack: err.stack });
+    res.status(500).json({ message: "Server error fetching invoice details" });
   }
 };
 
@@ -1036,7 +1036,7 @@ exports.createInvoicePDF = async (req, res) => {
     return res.status(200).send(dispatchResult.emailId);
   } catch (error) {
     console.error("Error generating or sending PDF:", error);
-    return res.status(500).send(error.message || "Error generating or sending PDF");
+    return res.status(500).send("Error generating or sending PDF");
   }
 };
 

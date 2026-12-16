@@ -54,7 +54,9 @@ server.get('/health', (req, res) => res.status(200).json({ status: 'ok', time: n
 server.get('/api/health', (req, res) => res.status(200).json({ status: 'ok', time: new Date().toISOString() }));
 
 const { correlationMiddleware } = require("./middlewares/correlationMiddleware");
+const { errorMiddleware, responseErrorSanitizerMiddleware } = require("./middlewares/errorMiddleware");
 server.use(correlationMiddleware);
+server.use(responseErrorSanitizerMiddleware);
 
 // MongoDB connection singleton & caching for serverless (Vercel) + persistent servers
 let cachedDbConnection = null;
@@ -122,8 +124,7 @@ server.use(async (req, res, next) => {
     console.error('[DB Middleware Error]', err.message);
     return res.status(500).json({
       error: 'DATABASE_CONNECTION_ERROR',
-      message: 'Failed to connect to the database. Please verify MONGO_URI environment variable.',
-      details: err.message
+      message: 'Service temporarily unavailable due to a database connection issue.',
     });
   }
 });
@@ -221,7 +222,7 @@ server.get("/api/cron/storage-billing", async (req, res) => {
     return res.status(200).json(result);
   } catch (err) {
     console.error("[Cron Storage Billing Error]:", err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: "Failed to process recurring storage billing." });
   }
 });
 
@@ -311,7 +312,8 @@ server.get('/api/system/migration-audit', authMiddleware, async (req, res) => {
     console.error('[migration-audit error]', err);
     return res.status(500).json({
       success: false,
-      error: err.message,
+      error: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to run migration audit.',
     });
   }
 });
@@ -337,7 +339,8 @@ server.get('/api/system/rollback-audit', authMiddleware, async (req, res) => {
     console.error('[rollback-audit error]', err);
     return res.status(500).json({
       success: false,
-      error: err.message,
+      error: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to run rollback audit.',
     });
   }
 });
@@ -353,7 +356,6 @@ server.use((req, res, next) => {
 });
 
 // Task 19 [UM3-076]: Centralized Safe Error Middleware (Strips raw database errors & stack traces)
-const { errorMiddleware } = require("./middlewares/errorMiddleware");
 server.use(errorMiddleware);
 
 async function startServer() {

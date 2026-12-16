@@ -565,7 +565,6 @@ exports.valuationMaster = async (req, res) => {
 
     return res.status(500).json({
       message: "Something went wrong",
-      error: error.message,
     });
   } finally {
     await session.endSession();
@@ -585,7 +584,7 @@ exports.allValuationsRooms = async (req, res) => {
     console.error("Error fetching valuation rooms:", error);
     res
       .status(500)
-      .json({ message: "Internal Server Error", error: error.message });
+      .json({ message: "Internal Server Error" });
   }
 };
 
@@ -602,6 +601,6 @@ exports.deleteAllValuationsRooms = async (req, res) => {
     console.error("Error deleting valuation rooms:", error);
     res
       .status(500)
-      .json({ message: "Internal Server Error", error: error.message });
+      .json({ message: "Internal Server Error" });
   }
 };

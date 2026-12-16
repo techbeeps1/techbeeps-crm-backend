@@ -559,7 +559,8 @@ exports.createReporting = async (req, res) => {
       await newTemplate.save();
       res.status(201).json({ message: 'Document template created successfully'});
     } catch (error) {
-      res.status(500).json({ message: 'Error creating document template', error });
+      console.error('Error creating document template:', error);
+      res.status(500).json({ message: 'Error creating document template' });
     }
   };
 

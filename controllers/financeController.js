@@ -37,6 +37,68 @@ function getAuthenticatedStaff(req) {
   }
 }
 
+/**
+ * UM3-025: Strip customer PII, capability tokens, and internal fields from
+ * unauthenticated public quote acceptance/rejection responses.
+ */
+function sanitizePublicQuoteSummary(quote) {
+  if (!quote) return null;
+  return {
+    _id: quote._id,
+    index: quote.index,
+    Status: quote.Status,
+    version: quote.version || 1,
+    subTotal: quote.subTotal,
+    total: quote.total,
+    btw: quote.btw,
+    discount: quote.discount,
+    discountedPrice: quote.discountedPrice,
+    acceptedAt: quote.acceptedAt,
+    rejectedAt: quote.rejectedAt,
+  };
+}
+
+function sanitizePublicAcceptanceResult(result) {
+  if (!result || !result.success) return result;
+  const snap = result.immutableAgreementSnapshot;
+  return {
+    statusCode: result.statusCode || 200,
+    success: true,
+    ...(result.idempotent ? { idempotent: true } : {}),
+    message: result.message,
+    acknowledgementEventId: result.acknowledgementEventId,
+    acceptedAt: result.acceptedAt,
+    quote: sanitizePublicQuoteSummary(result.quote),
+    ...(snap ? {
+      immutableAgreementSnapshot: {
+        quoteId: snap.quoteId,
+        quoteIndex: snap.quoteIndex,
+        version: snap.version,
+        subTotal: snap.subTotal,
+        taxDetails: snap.taxDetails,
+        btw: snap.btw,
+        total: snap.total,
+        discount: snap.discount,
+        discountedPrice: snap.discountedPrice,
+        items: snap.items,
+        package: snap.package,
+        companySnapshot: snap.companySnapshot,
+        terms: snap.terms,
+        validityDate: snap.validityDate,
+        depositRequired: snap.depositRequired,
+        frozenAt: snap.frozenAt,
+      },
+    } : {}),
+    acceptance: result.acceptance ? {
+      isAccepted: result.acceptance.isAccepted,
+      acceptedAt: result.acceptance.acceptedAt,
+      acceptedVersion: result.acceptance.acceptedVersion,
+      method: result.acceptance.method,
+      acknowledgementEvent: result.acceptance.acknowledgementEvent,
+    } : undefined,
+  };
+}
+
 const sanitizeFinancePayload = async (data) => {
   if (!data) return data;
   const payload = { ...data };
@@ -243,7 +305,7 @@ exports.acceptQuote = async (req, res) => {
       });
     }
 
-    return res.status(200).json(result);
+    return res.status(200).json(staffUser ? result : sanitizePublicAcceptanceResult(result));
   } catch (error) {
     console.error('Error in acceptQuote:', error);
     return res.status(500).json({
@@ -280,7 +342,7 @@ exports.onSiteAcceptQuote = async (req, res) => {
       });
     }
 
-    return res.status(200).json(result);
+    return res.status(200).json(staffUser ? result : sanitizePublicAcceptanceResult(result));
   } catch (error) {
     console.error('Error in onSiteAcceptQuote:', error);
     return res.status(500).json({
@@ -315,6 +377,13 @@ exports.updateInvoice = async (req, res) => {
 
   // If this update is attempting to accept a quotation, strictly route through the acceptance state machine!
   if (isAcceptingQuote) {
+    if (!decodedUser && mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(403).json({
+        error: 'CAPABILITY_TOKEN_REQUIRED',
+        message: 'Public quote acceptance requires a valid high-entropy capability token, not a raw record ID.',
+      });
+    }
+
     const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || req.ip;
     const userAgent = req.headers['user-agent'] || '';
     const idempotencyKey = req.headers['x-idempotency-key'] || updatedData.idempotencyKey;
@@ -336,7 +405,7 @@ exports.updateInvoice = async (req, res) => {
       });
     }
 
-    return res.status(200).json(result.quote);
+    return res.status(200).json(decodedUser ? result.quote : sanitizePublicQuoteSummary(result.quote));
   }
 
   // Modifications other than customer quote acceptance require Admin authentication
@@ -439,9 +508,9 @@ exports.updateInvoice = async (req, res) => {
 
     res.status(200).json(updatedInvoice);
   } catch (error) {
+    console.error('Error updating invoice:', error);
     res.status(500).json({
       message: 'Failed to update the invoice',
-      error: error.message,
     });
   }
 };
@@ -1372,7 +1441,6 @@ exports.reviseQuotation = async (req, res) => {
     return res.status(500).json({
       error: 'SERVER_ERROR',
       message: 'Failed to create quotation revision',
-      details: error.message,
     });
   }
 };
@@ -1453,14 +1521,13 @@ exports.rejectQuotation = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: `Quotation #${quote.index} marked as rejected.`,
-      quote,
+      quote: staffUser ? quote : sanitizePublicQuoteSummary(quote),
     });
   } catch (error) {
     console.error('Error in rejectQuotation:', error);
     return res.status(500).json({
       error: 'SERVER_ERROR',
       message: 'Failed to record rejection',
-      details: error.message,
     });
   }
 };
@@ -1528,7 +1595,6 @@ exports.revokeQuotation = async (req, res) => {
     return res.status(500).json({
       error: 'SERVER_ERROR',
       message: 'Failed to revoke quotation',
-      details: error.message,
     });
   }
 };

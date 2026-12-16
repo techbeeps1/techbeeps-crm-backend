@@ -174,6 +174,7 @@ exports.deletePackage = async (req, res) => {
         }
         return res.status(200).json({ message: 'Package deleted successfully' });
     } catch (error) {
-        return res.status(500).json({ message: 'Error deleting package', error });
+        console.error('Error deleting package:', error);
+        return res.status(500).json({ message: 'Error deleting package' });
     }
 };

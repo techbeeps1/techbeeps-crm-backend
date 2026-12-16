@@ -245,7 +245,7 @@ exports.createAppointment = async (req, res) => {
             event: eventType,
             recipient,
             sentAt: new Date(),
-            status: dispatchRes.success ? 'Delivered' : 'Queued',
+            status: dispatchRes.success ? 'Sent' : (dispatchRes.blocked ? 'Blocked' : 'Failed'),
             outboxId: dispatchRes.emailId || null,
           });
           await newAppointment.save();
@@ -583,7 +583,7 @@ exports.updateAppointment = async (req, res) => {
             event: eventType,
             recipient,
             sentAt: new Date(),
-            status: dispatchRes.success ? 'Delivered' : 'Queued',
+            status: dispatchRes.success ? 'Sent' : (dispatchRes.blocked ? 'Blocked' : 'Failed'),
             outboxId: dispatchRes.emailId || null,
           });
           await appointment.save();

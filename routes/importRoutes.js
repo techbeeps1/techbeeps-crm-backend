@@ -355,7 +355,8 @@ router.get('/export/:entity', async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="export-${entity}.csv"`);
     return res.status(200).send(lines.join('\n') + '\n');
   } catch (err) {
-    return res.status(500).json({ message: 'Failed to export CSV', error: err.message });
+    console.error('CSV export error:', err);
+    return res.status(500).json({ message: 'Failed to export CSV' });
   }
 });
 
