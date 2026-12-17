@@ -5,6 +5,7 @@ const axios = require('axios');
 const assert = require('assert');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const Finance = require('../models/finance');
 const Customer = require('../models/customer');

@@ -12,6 +12,9 @@
  * 7. Zero-Regression Guarantee: Invoice #2026/0025 (€746.39) and PDF download route intact.
  */
 
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
+
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
 const {

@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const puppeteer = require('puppeteer-core');
 require('dotenv').config();
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 async function runSanitizationTests() {
   console.log('--- EXEC-06 RAW HTML SANITIZATION & CSP VERIFICATION ---');

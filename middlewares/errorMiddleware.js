@@ -101,12 +101,18 @@ function errorMiddleware(err, req, res, next) {
   return res.status(statusCode).json(responsePayload);
 }
 
-const SENSITIVE_ERROR_PATTERN =
-  /(mongodb(\+srv)?:\/\/|MONGO_URI|E11000|CRMatlas|MongoServerError|Cast to ObjectId|node_modules[\\/]|at\s+[^\s]+\s+\([^)]+:\d+:\d+\)|[A-Za-z]:\\[^\s]+|\/var\/task\/[^\s]+)/i;
+const DB_AND_STACK_LEAK_PATTERN =
+  /(mongodb(\+srv)?:\/\/|MONGO_URI|E11000|dup key:|CRMatlas|MongoServerError|MongoNetworkError|MongoTimeoutError|MongoServerSelectionError|MongoBulkWriteError|MongooseError|MongooseServerSelectionError|Cast to ObjectId|buffering timed out|QueryReqWrap|node_modules[\\/]|at\s+[^\s]+\s+\([^)]+:\d+:\d+\)|at\s+[^\s]+:\d+:\d+|[A-Za-z]:\\[^\s]+|\/var\/task\/[^\s]+|\/usr\/src\/[^\s]+)/i;
 
-function scrubSensitiveString(text, fallback = 'An unexpected internal server error occurred.') {
+const RUNTIME_LEAK_PATTERN =
+  /(TypeError:|ReferenceError:|SyntaxError:|RangeError:|URIError:|Cannot read propert|Cannot set propert|is not a function|is not defined|ENOENT:|EACCES:|ECONNREFUSED|ETIMEDOUT|ENOTFOUND)/i;
+
+function scrubSensitiveString(text, fallback = 'An unexpected internal server error occurred.', includeRuntimeLeaks = true) {
   if (typeof text !== 'string') return fallback;
-  if (SENSITIVE_ERROR_PATTERN.test(text)) {
+  if (DB_AND_STACK_LEAK_PATTERN.test(text)) {
+    return fallback;
+  }
+  if (includeRuntimeLeaks && RUNTIME_LEAK_PATTERN.test(text)) {
     return fallback;
   }
   return text;
@@ -119,6 +125,7 @@ function scrubSensitiveString(text, fallback = 'An unexpected internal server er
 function sanitizeErrorResponsePayload(payload, statusCode = 500, correlationId = null) {
   const isServerErr = statusCode >= 500;
   const genericMsg = 'An unexpected internal server error occurred.';
+  const clientSafeMsg = 'The request could not be processed due to invalid data or a constraint conflict.';
 
   if (payload === null || payload === undefined) {
     return isServerErr ? { error: 'INTERNAL_SERVER_ERROR', message: genericMsg, correlationId } : payload;
@@ -137,9 +144,9 @@ function sanitizeErrorResponsePayload(payload, statusCode = 500, correlationId =
 
   if (typeof payload === 'string') {
     if (isServerErr) {
-      return scrubSensitiveString(payload, genericMsg);
+      return scrubSensitiveString(payload, genericMsg, true);
     }
-    return payload;
+    return scrubSensitiveString(payload, clientSafeMsg, false);
   }
 
   if (typeof payload !== 'object' || Array.isArray(payload)) {
@@ -163,15 +170,21 @@ function sanitizeErrorResponsePayload(payload, statusCode = 500, correlationId =
     if (isServerErr) {
       clean.error = 'INTERNAL_SERVER_ERROR';
     }
-  } else if (typeof clean.error === 'string' && isServerErr) {
-    clean.error = scrubSensitiveString(clean.error, 'INTERNAL_SERVER_ERROR');
+  } else if (typeof clean.error === 'string') {
+    clean.error = isServerErr
+      ? scrubSensitiveString(clean.error, 'INTERNAL_SERVER_ERROR', true)
+      : scrubSensitiveString(clean.error, clientSafeMsg, false);
   }
 
-  if (typeof clean.message === 'string' && isServerErr) {
-    clean.message = scrubSensitiveString(clean.message, genericMsg);
+  if (typeof clean.message === 'string') {
+    clean.message = isServerErr
+      ? scrubSensitiveString(clean.message, genericMsg, true)
+      : scrubSensitiveString(clean.message, clientSafeMsg, false);
   }
-  if (typeof clean.msg === 'string' && isServerErr) {
-    clean.msg = scrubSensitiveString(clean.msg, genericMsg);
+  if (typeof clean.msg === 'string') {
+    clean.msg = isServerErr
+      ? scrubSensitiveString(clean.msg, genericMsg, true)
+      : scrubSensitiveString(clean.msg, clientSafeMsg, false);
   }
 
   if (isServerErr && correlationId && clean.correlationId === undefined) {
@@ -199,7 +212,10 @@ function responseErrorSanitizerMiddleware(req, res, next) {
 
   res.send = function sanitizedSend(body) {
     if (res.statusCode >= 500 && typeof body === 'string') {
-      return origSend(scrubSensitiveString(body, 'An unexpected internal server error occurred.'));
+      return origSend(scrubSensitiveString(body, 'An unexpected internal server error occurred.', true));
+    }
+    if (res.statusCode >= 400 && typeof body === 'string') {
+      return origSend(scrubSensitiveString(body, 'The request could not be processed due to invalid data or a constraint conflict.', false));
     }
     return origSend(body);
   };

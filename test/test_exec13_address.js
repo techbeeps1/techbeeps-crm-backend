@@ -25,6 +25,7 @@ const chromePath = 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome
 const path = require('path');
 const fs = require('fs');
 require('../node_modules/dotenv').config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const {
   isCountryIdentifier,

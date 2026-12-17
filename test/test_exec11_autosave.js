@@ -4,6 +4,7 @@ const http = require('http');
 const dns = require('dns');
 dns.setServers(['8.8.8.8', '8.8.4.4']);
 require('../node_modules/dotenv').config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 const mongoose = require('../node_modules/mongoose');
 const jwt = require('../node_modules/jsonwebtoken');
 const puppeteer = require('../node_modules/puppeteer-core');

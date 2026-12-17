@@ -1,3 +1,6 @@
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
+
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

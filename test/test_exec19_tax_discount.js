@@ -10,6 +10,9 @@
  * 6. Zero-Regression Release Gate: Baseline Invoice #2026/0025 at €746.39 & PDF Route 200 OK
  */
 
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
+
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
 const { calculateCommercialTotals, roundToCents, parseRate } = require('../utils/moneyCalculator');

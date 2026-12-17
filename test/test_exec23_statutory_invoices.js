@@ -5,6 +5,7 @@ const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 function extractPdfText(pdfBuffer) {
   const tmpPath = path.join(__dirname, `tmp_test_${Date.now()}.pdf`);

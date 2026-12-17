@@ -49,7 +49,7 @@ connectToDatabase();
 const jwtSecret = process.env.JWT_SECRET;
 const bcryptSalt = bcrypt.genSaltSync(10);
 
-const { responseErrorSanitizerMiddleware } = require('../middlewares/errorMiddleware');
+const { errorMiddleware, responseErrorSanitizerMiddleware } = require('../middlewares/errorMiddleware');
 const app = express();
 app.use('/uploads', express.static(__dirname + '/uploads'));
 app.use(express.json());
@@ -450,6 +450,8 @@ app.post('/chatBackend/register', async (req, res) => {
     res.status(500).json('error');
   }
 });
+
+app.use(errorMiddleware);
 
 
 

@@ -6,6 +6,7 @@ const path = require('path');
 const http = require('http');
 
 dotenv.config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const Package = require('../models/PackageModel');
 const JobSchedule = require('../models/jobSchedule');

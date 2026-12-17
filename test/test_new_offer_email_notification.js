@@ -8,6 +8,7 @@ const path = require('path');
 const dotenv = require('dotenv');
 
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const Finance = require('../models/finance');
 const Customer = require('../models/customer');

@@ -3,6 +3,7 @@ const puppeteer = require('puppeteer-core');
 const chromePath = 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe';
 const jwt = require('jsonwebtoken');
 require('dotenv').config();
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 async function verifySanitizedFurniture() {
   const token = jwt.sign(

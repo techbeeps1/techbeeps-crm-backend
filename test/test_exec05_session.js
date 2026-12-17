@@ -1,6 +1,7 @@
 const dns = require('dns');
 dns.setServers(['8.8.8.8', '8.8.4.4']);
 require('dotenv').config();
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 const ws = require('ws');
 const jwt = require('jsonwebtoken');
 

@@ -10,6 +10,7 @@
  */
 
 require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 const dns = require('dns');
 dns.setServers(['8.8.8.8', '8.8.4.4']);
 

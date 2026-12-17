@@ -3,6 +3,7 @@ const path = require('path');
 const http = require('http');
 const jwt = require('../node_modules/jsonwebtoken');
 require('../node_modules/dotenv').config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 const puppeteer = require('../node_modules/puppeteer-core');
 const chromePath = 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe';
 

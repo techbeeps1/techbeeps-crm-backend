@@ -1,3 +1,6 @@
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
+
 const puppeteer = require('puppeteer-core');
 const path = require('path');
 const jwt = require('jsonwebtoken');

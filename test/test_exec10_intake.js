@@ -6,6 +6,7 @@ const jwt = require('../node_modules/jsonwebtoken');
 const dns = require('dns');
 dns.setServers(['8.8.8.8', '8.8.4.4']);
 require('../node_modules/dotenv').config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const Customer = require('../models/customer');
 const Invoice = require('../models/invoice');

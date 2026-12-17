@@ -15,6 +15,7 @@ const dotenv = require('dotenv');
 const path = require('path');
 
 dotenv.config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const Vehicle = require('../models/Resources/vehicle');
 const vehicleController = require('../controllers/Resources/vehicleController');

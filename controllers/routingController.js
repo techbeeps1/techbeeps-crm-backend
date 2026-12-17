@@ -2,7 +2,7 @@ const axios = require('axios');
 const { roundToTwo } = require('../utils/routeCalculator');
 
 const getOrsApiKey = () => {
-  return process.env.OPENROUTESERVICE_KEY || '5b3ce3597851110001cf6248495a99f209a54de397d7d927a4a3f00b';
+  return (process.env.OPENROUTESERVICE_KEY || '').trim();
 };
 
 const fetchRouteLegSummary = async (coordsList, apiKey) => {

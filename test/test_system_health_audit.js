@@ -2,6 +2,7 @@ const axios = require('axios');
 const jwt = require('jsonwebtoken');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const BASE_URL = 'http://localhost:8080';
 const JWT_SECRET = process.env.JWT_SECRET || 'your_secret_key';

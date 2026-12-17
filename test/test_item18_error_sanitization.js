@@ -37,6 +37,8 @@ async function runTests() {
 
   app.get('/ok', (req, res) => res.status(200).json({ ok: true, data: 'hello' }));
   app.get('/client-400', (req, res) => res.status(400).json({ error: 'Customer with this email already exists' }));
+  app.get('/leaky-400-db', (req, res) => res.status(400).json({ error: 'Cast to ObjectId failed for value "xyz" at path "_id" for model "Customer"' }));
+  app.get('/leaky-500-runtime', (req, res) => res.status(500).json({ message: "TypeError: Cannot read properties of undefined (reading '_id')" }));
   app.get('/leaky-500-json', (req, res) => {
     const err = new Error('E11000 duplicate key error collection: CRMatlas.finances at D:\\xampp\\htdocs\\crm\\server.js:10:5');
     return res.status(500).json({
@@ -64,6 +66,16 @@ async function runTests() {
   assert.strictEqual(badRes.status, 400);
   assert.strictEqual(badRes.body.error, 'Customer with this email already exists');
   console.log('2. [PASS] 200 OK and 400 client validation messages preserved untouched.');
+
+  const leaky400 = await request(app).get('/leaky-400-db');
+  assert.strictEqual(leaky400.status, 400);
+  assert.ok(!leaky400.body.error.includes('Cast to ObjectId'), '400 must not leak Mongoose CastError internals');
+
+  const leaky500Runtime = await request(app).get('/leaky-500-runtime');
+  assert.strictEqual(leaky500Runtime.status, 500);
+  assert.ok(!leaky500Runtime.body.message.includes('TypeError'), '500 must not leak raw TypeError runtime details');
+  assert.ok(!leaky500Runtime.body.message.includes('Cannot read properties'), '500 must not leak raw property access error');
+  console.log('2b. [PASS] 400 DB leak and 500 raw TypeError runtime leak scrubbed safely.');
 
   const r500 = await request(app).get('/leaky-500-json');
   assert.strictEqual(r500.status, 500);

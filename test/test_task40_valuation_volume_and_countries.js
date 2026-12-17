@@ -15,6 +15,7 @@ const dotenv = require('dotenv');
 const path = require('path');
 
 dotenv.config({ path: path.join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const SalesGroup = require('../models/salesgroupModel');
 const ValuationRooms = require('../models/Valuation/valuationRoomDetail');

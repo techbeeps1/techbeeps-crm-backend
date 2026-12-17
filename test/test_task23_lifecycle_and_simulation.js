@@ -3,6 +3,7 @@ dns.setServers(['8.8.8.8', '8.8.4.4']);
 const assert = require('assert');
 const mongoose = require('mongoose');
 require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const pricingEngine = require('../services/pricingEngineV3Service');
 const pricingV3Controller = require('../controllers/pricingV3Controller');

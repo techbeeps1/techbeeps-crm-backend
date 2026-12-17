@@ -17,6 +17,7 @@ dns.setServers(['8.8.8.8', '8.8.4.4']);
 const path = require('path');
 const dotenv = require('dotenv');
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 const mongoose = require('mongoose');
 const {

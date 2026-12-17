@@ -8,6 +8,7 @@
  */
 
 require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
+require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 const mongoose = require('mongoose');
 
 async function runTest() {

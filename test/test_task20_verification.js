@@ -24,18 +24,25 @@ async function runVerification() {
   // Preserve original environment variables
   const origNodeEnv = process.env.NODE_ENV;
   const origIsProd = process.env.IS_PRODUCTION;
+  const origIsStaging = process.env.IS_STAGING;
   const origAllowTest = process.env.ALLOW_TESTS_ON_PRODUCTION;
+  const origMongoUri = process.env.MONGO_URI;
+  const origMongoUrl = process.env.MONGO_URL;
+  const origTestMongoUri = process.env.TEST_MONGO_URI;
 
   try {
     // -------------------------------------------------------------------------
-    // TEST 1: Safe Execution in Development / Staging
+    // TEST 1: Safe Execution in Local Development / Staging
     // -------------------------------------------------------------------------
-    console.log('--- Section 1: Standard Staging / Dev Safety Check ---');
+    console.log('--- Section 1: Standard Local / Staging Safety Check ---');
     delete process.env.IS_PRODUCTION;
+    delete process.env.TEST_MONGO_URI;
+    delete process.env.MONGO_URL;
+    process.env.MONGO_URI = 'mongodb://127.0.0.1:27017/crm_test';
     process.env.NODE_ENV = 'development';
 
     const resultDev = assertSafeTestEnvironment({ throwError: false });
-    assert(resultDev.safe === true, 'Test 1.1: Guard permits tests in development/staging environment');
+    assert(resultDev.safe === true, 'Test 1.1: Guard permits tests on local development database');
     assert(resultDev.isStaging !== undefined, 'Test 1.2: Guard reports staging status correctly');
 
     // -------------------------------------------------------------------------
@@ -96,6 +103,25 @@ async function runVerification() {
       'Test 4.1: Explicit ALLOW_TESTS_ON_PRODUCTION=true permits controlled audit probes'
     );
 
+    // -------------------------------------------------------------------------
+    // TEST 5: Remote / Atlas Production DB Guard Even in Development Mode
+    // -------------------------------------------------------------------------
+    console.log('\n--- Section 5: Remote Production DB Guard ---');
+    delete process.env.ALLOW_TESTS_ON_PRODUCTION;
+    delete process.env.IS_PRODUCTION;
+    delete process.env.IS_STAGING;
+    process.env.NODE_ENV = 'development';
+    process.env.MONGO_URI = 'mongodb+srv://user:pass@cluster0.example.mongodb.net/CRMatlas?retryWrites=true';
+
+    const blockedRemote = assertSafeTestEnvironment({ throwError: false });
+    assert(blockedRemote.safe === false, 'Test 5.1: Guard blocks remote CRMatlas URI even when NODE_ENV=development');
+    assert(blockedRemote.reason === 'PRODUCTION_DATABASE_URI', 'Test 5.2: Reason reported as PRODUCTION_DATABASE_URI');
+
+    process.env.IS_STAGING = 'true';
+    process.env.MONGO_URI = 'mongodb+srv://user:pass@cluster0.example.mongodb.net/crm_staging_test?retryWrites=true';
+    const allowedStaging = assertSafeTestEnvironment({ throwError: false });
+    assert(allowedStaging.safe === true, 'Test 5.3: Guard allows remote staging DB when IS_STAGING=true and DB name is staging/test');
+
   } catch (err) {
     console.error('Error during test execution:', err);
     failedTests++;
@@ -103,7 +129,11 @@ async function runVerification() {
     // Restore original environment variables
     if (origNodeEnv !== undefined) process.env.NODE_ENV = origNodeEnv; else delete process.env.NODE_ENV;
     if (origIsProd !== undefined) process.env.IS_PRODUCTION = origIsProd; else delete process.env.IS_PRODUCTION;
+    if (origIsStaging !== undefined) process.env.IS_STAGING = origIsStaging; else delete process.env.IS_STAGING;
     if (origAllowTest !== undefined) process.env.ALLOW_TESTS_ON_PRODUCTION = origAllowTest; else delete process.env.ALLOW_TESTS_ON_PRODUCTION;
+    if (origMongoUri !== undefined) process.env.MONGO_URI = origMongoUri; else delete process.env.MONGO_URI;
+    if (origMongoUrl !== undefined) process.env.MONGO_URL = origMongoUrl; else delete process.env.MONGO_URL;
+    if (origTestMongoUri !== undefined) process.env.TEST_MONGO_URI = origTestMongoUri; else delete process.env.TEST_MONGO_URI;
   }
 
   console.log('\n======================================================');
