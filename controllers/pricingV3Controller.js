@@ -419,7 +419,7 @@ exports.updateVersion = async (req, res) => {
       doc.isActive = Boolean(isActive);
     }
     if (auditEntries.length > 0) {
-      doc.auditLog = [...(doc.auditLog || []), ...auditEntries].slice(-200);
+      doc.auditLog = [...(doc.auditLog || []), ...auditEntries].slice(-2000);
     }
     doc.updatedBy = actorId;
 
@@ -487,7 +487,7 @@ exports.activateVersion = async (req, res) => {
 
     doc.isActive = true;
     if (auditEntries.length > 0) {
-      doc.auditLog = [...(doc.auditLog || []), ...auditEntries].slice(-200);
+      doc.auditLog = [...(doc.auditLog || []), ...auditEntries].slice(-2000);
     }
     doc.updatedBy = actorId;
     await doc.save();

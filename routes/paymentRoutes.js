@@ -35,16 +35,16 @@ const requireFinanceAccess = (req, res, next) => {
 router.use(authMiddleware);
 router.use(requireFinanceAccess);
 
-router.post('/record-payment', recordPayment);
-router.post('/payment/reverse/:paymentId', roleMiddleware(['Admin', 'Finance', 'Manager']), reversePayment);
-router.post('/reverse-payment/:paymentId', roleMiddleware(['Admin', 'Finance', 'Manager']), reversePayment);
-router.post('/credit-note', roleMiddleware(['Admin', 'Finance', 'Manager']), issueCreditNote);
-router.post('/issue-credit-note', roleMiddleware(['Admin', 'Finance', 'Manager']), issueCreditNote);
+router.post('/record-payment', roleMiddleware(['Admin', 'Finance']), recordPayment);
+router.post('/payment/reverse/:paymentId', roleMiddleware(['Admin', 'Finance']), reversePayment);
+router.post('/reverse-payment/:paymentId', roleMiddleware(['Admin', 'Finance']), reversePayment);
+router.post('/credit-note', roleMiddleware(['Admin', 'Finance']), issueCreditNote);
+router.post('/issue-credit-note', roleMiddleware(['Admin', 'Finance']), issueCreditNote);
 router.get('/credit-notes/:invoiceId', getCreditNotesByInvoiceId);
 router.get('/credit-note/:paymentId/pdf', downloadLedgerDocumentPdf);
-router.post('/credit-note/:paymentId/send', sendLedgerDocumentEmail);
+router.post('/credit-note/:paymentId/send', roleMiddleware(['Admin', 'Finance']), sendLedgerDocumentEmail);
 router.get('/reversal/:paymentId/pdf', downloadLedgerDocumentPdf);
-router.post('/reversal/:paymentId/send', sendLedgerDocumentEmail);
+router.post('/reversal/:paymentId/send', roleMiddleware(['Admin', 'Finance']), sendLedgerDocumentEmail);
 router.get('/payments/:invoiceId', getPaymentsByInvoiceId);
 router.get('/payments', getAllPayments);
 router.get('/financial-audit-log', roleMiddleware(['Admin', 'Finance']), getFinancialAuditLogs);

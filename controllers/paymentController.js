@@ -238,7 +238,11 @@ const recordPayment = async (req, res) => {
  */
 const reversePayment = async (req, res) => {
   const { paymentId } = req.params;
-  const { reason } = req.body;
+  const trimmedReason = String(req.body?.reason || '').trim();
+
+  if (!trimmedReason) {
+    return res.status(400).json({ message: 'A reason is required to reverse a payment.' });
+  }
 
   try {
     const originalPayment = await Payment.findById(paymentId);
@@ -268,7 +272,7 @@ const reversePayment = async (req, res) => {
     try {
       // 1. Mark original payment as reversed
       originalPayment.status = 'reversed';
-      originalPayment.reversalReason = reason || 'Reversal requested by authorized user';
+      originalPayment.reversalReason = trimmedReason;
       await originalPayment.save(session ? { session } : undefined);
 
       // Allocate atomic sequence index: REV-YYYY/XXXX
@@ -289,8 +293,8 @@ const reversePayment = async (req, res) => {
         authorName: actorName,
         reversalOf: originalPayment._id,
         reversalIndex,
-        reversalReason: reason || 'Reversal of payment #' + originalPayment._id,
-        description: `Reversal ${reversalIndex} of payment dated ${originalPayment.date?.toISOString()?.split('T')[0]}: ${reason || 'Authorized reversal'}`,
+        reversalReason: trimmedReason,
+        description: `Reversal ${reversalIndex} of payment dated ${originalPayment.date?.toISOString()?.split('T')[0]}: ${trimmedReason}`,
       });
       await reversalRecord.save(session ? { session } : undefined);
 
@@ -305,7 +309,7 @@ const reversePayment = async (req, res) => {
         amount: originalPayment.amount,
         currency: 'EUR',
         req,
-        reason: reason || 'Payment reversal',
+        reason: trimmedReason,
         metadata: { originalPaymentId: originalPayment._id, reversalRecordId: reversalRecord._id, reversalIndex },
       });
 
@@ -342,6 +346,10 @@ const reversePayment = async (req, res) => {
  */
 const issueCreditNote = async (req, res) => {
   const { invoiceId, amount, reason, date } = req.body;
+  const trimmedReason = String(reason || '').trim();
+  if (!trimmedReason) {
+    return res.status(400).json({ message: 'A reason is required to issue a credit note.' });
+  }
   try {
     const rawAmt = Number(amount);
     if (!rawAmt || isNaN(rawAmt) || rawAmt <= 0) {
@@ -402,7 +410,7 @@ const issueCreditNote = async (req, res) => {
         taxAmount,
         netAmount,
         taxBreakdown,
-        description: reason || `Credit Note ${creditNoteIndex} issued`,
+        description: trimmedReason,
       });
       await creditNote.save(session ? { session } : undefined);
 
@@ -417,7 +425,7 @@ const issueCreditNote = async (req, res) => {
         amount: cleanAmount,
         currency: 'EUR',
         req,
-        reason: reason || 'Credit Note Issued',
+        reason: trimmedReason,
         metadata: { creditNoteIndex, invoiceId, invoiceIndex: invoice.index, taxRate, taxAmount, netAmount, taxBreakdown },
       });
 
