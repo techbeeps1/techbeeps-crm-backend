@@ -14,7 +14,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
-require('dotenv').config();
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 
 const { assertSafeTestEnvironment } = require('../utils/testEnvironmentGuard');
 const { calculateInvoiceBalance } = require('../utils/financialLedger');

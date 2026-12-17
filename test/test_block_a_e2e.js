@@ -14,7 +14,7 @@
 const assert = require('assert');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
-require('dotenv').config();
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 
 const { assertSafeTestEnvironment } = require('../utils/testEnvironmentGuard');
 const { generateTargetLines } = require('../utils/packageLineRebuilder');

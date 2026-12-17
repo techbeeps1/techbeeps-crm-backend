@@ -5,6 +5,92 @@ const FinancialAuditLog = require('../models/financialAuditModel');
 const { calculateInvoiceBalance, syncInvoiceLedgerBalance, roundToCents } = require('../utils/financialLedger');
 const { getNextCreditNoteIndex, getNextReversalIndex, isStagingEnvironment } = require('../utils/sequenceGenerator');
 const { logFinancialEvent } = require('../utils/auditLogger');
+const { resolveTaxRate } = require('../utils/taxCatalog');
+const { computeStatutoryTaxBreakdown } = require('../utils/statutoryInvoice');
+
+/**
+ * Pro-rata multi-rate VAT reconciliation for Credit Notes against the original invoice.
+ */
+function calculateProRataCreditTaxBreakdown(invoice, creditGrossAmount) {
+  const cleanAmount = roundToCents(creditGrossAmount);
+  const items = Array.isArray(invoice?.items)
+    ? invoice.items.filter((it) => it && it.enabled !== false && it.enabled !== 'false')
+    : [];
+
+  if (items.length > 0) {
+    const normalizedItems = items.map((it) => {
+      const hasQtyPrice = it.quantity !== undefined && it.price !== undefined;
+      const qty = hasQtyPrice ? (Number(it.quantity) || 0) : 1;
+      const price = hasQtyPrice ? (Number(it.price) || 0) : (Number(it.lineTotal ?? it.total) || 0);
+      const rawTax = it.btw ?? it.tax ?? it.vatPercentage ?? invoice?.taxPercent ?? invoice?.btw ?? 21;
+      return {
+        quantity: qty,
+        price,
+        btw: resolveTaxRate(rawTax),
+      };
+    });
+
+    const rawSubTotal = normalizedItems.reduce((s, it) => s + roundToCents(it.quantity * it.price), 0);
+    const subTotal = Number(invoice?.subTotal ?? invoice?.subtotal) > 0
+      ? Number(invoice.subTotal ?? invoice.subtotal)
+      : rawSubTotal;
+    const discountAmount = Number(invoice?.discountedPrice) > 0
+      ? Number(invoice.discountedPrice)
+      : (Number(invoice?.discount) > 0 ? roundToCents(subTotal * (Number(invoice.discount) / 100)) : 0);
+
+    const tiers = computeStatutoryTaxBreakdown(normalizedItems, subTotal, discountAmount, invoice?.vat || 'exclusive');
+    const totalGross = roundToCents(tiers.reduce((s, t) => s + (Number(t.grossAmount) || 0), 0));
+
+    if (totalGross > 0 && tiers.length > 0) {
+      let runningGross = 0;
+      const breakdown = tiers.map((tier, idx) => {
+        const isLast = idx === tiers.length - 1;
+        const tierGross = isLast
+          ? roundToCents(cleanAmount - runningGross)
+          : roundToCents(cleanAmount * ((Number(tier.grossAmount) || 0) / totalGross));
+        runningGross = roundToCents(runningGross + tierGross);
+
+        const tierNet = roundToCents(tierGross / (1 + tier.rate / 100));
+        const tierVat = roundToCents(tierGross - tierNet);
+        return {
+          rate: tier.rate,
+          rateLabel: tier.rateLabel || `${tier.rate}% BTW`,
+          grossAmount: tierGross,
+          netAmount: tierNet,
+          vatAmount: tierVat,
+        };
+      }).filter((t) => t.grossAmount > 0);
+
+      if (breakdown.length > 0) {
+        const netAmount = roundToCents(breakdown.reduce((s, b) => s + b.netAmount, 0));
+        const taxAmount = roundToCents(cleanAmount - netAmount);
+        const taxRate = breakdown.length === 1
+          ? breakdown[0].rate
+          : (netAmount > 0 ? roundToCents((taxAmount / netAmount) * 100) : 0);
+        return { taxRate, netAmount, taxAmount, taxBreakdown: breakdown };
+      }
+    }
+  }
+
+  // Fallback when invoice has no item breakdown
+  const fallbackRate = invoice?.taxPercent !== undefined && invoice?.taxPercent !== null
+    ? resolveTaxRate(invoice.taxPercent)
+    : resolveTaxRate(invoice?.btw ?? 21);
+  const netAmount = roundToCents(cleanAmount / (1 + fallbackRate / 100));
+  const taxAmount = roundToCents(cleanAmount - netAmount);
+  return {
+    taxRate: fallbackRate,
+    netAmount,
+    taxAmount,
+    taxBreakdown: [{
+      rate: fallbackRate,
+      rateLabel: `${fallbackRate}% BTW`,
+      grossAmount: cleanAmount,
+      netAmount,
+      vatAmount: taxAmount,
+    }],
+  };
+}
 
 /**
  * Record a payment against an invoice.
@@ -280,15 +366,8 @@ const issueCreditNote = async (req, res) => {
       });
     }
 
-    // Determine tax rate from invoice for pro-rata credit reconciliation
-    let taxRate = 21;
-    if (invoice.items && invoice.items.length > 0) {
-      const itemTax = String(invoice.items[0].btw || '');
-      if (itemTax.includes('9')) taxRate = 9;
-      else if (itemTax.includes('0') || itemTax.includes('RC') || itemTax.includes('EX')) taxRate = 0;
-    }
-    const netAmount = roundToCents(cleanAmount / (1 + taxRate / 100));
-    const taxAmount = roundToCents(cleanAmount - netAmount);
+    // Determine pro-rata multi-rate VAT reconciliation from original invoice items
+    const { taxRate, netAmount, taxAmount, taxBreakdown } = calculateProRataCreditTaxBreakdown(invoice, cleanAmount);
 
     // Allocate atomic sequence index: CN-YYYY/XXXX
     const { isStagingEnvironment } = require('../utils/sequenceGenerator');
@@ -322,6 +401,7 @@ const issueCreditNote = async (req, res) => {
         taxRate,
         taxAmount,
         netAmount,
+        taxBreakdown,
         description: reason || `Credit Note ${creditNoteIndex} issued`,
       });
       await creditNote.save(session ? { session } : undefined);
@@ -338,7 +418,7 @@ const issueCreditNote = async (req, res) => {
         currency: 'EUR',
         req,
         reason: reason || 'Credit Note Issued',
-        metadata: { creditNoteIndex, invoiceId, invoiceIndex: invoice.index, taxRate, taxAmount, netAmount },
+        metadata: { creditNoteIndex, invoiceId, invoiceIndex: invoice.index, taxRate, taxAmount, netAmount, taxBreakdown },
       });
 
       if (session) {
@@ -530,6 +610,9 @@ async function buildLedgerDocumentPdfAndContext(paymentId) {
   const netAmount = payment.netAmount !== undefined ? Math.abs(Number(payment.netAmount)) : absAmount;
   const taxAmount = payment.taxAmount !== undefined ? Math.abs(Number(payment.taxAmount)) : 0;
   const taxRate = payment.taxRate !== undefined ? Number(payment.taxRate) : 0;
+  const creditTaxBreakdown = isCreditNote && Array.isArray(payment.taxBreakdown) && payment.taxBreakdown.length > 0
+    ? payment.taxBreakdown
+    : null;
   const reasonText = payment.reversalReason || payment.description || (isCreditNote ? 'Credit Note adjustment' : 'Payment reversal');
 
   const title = isCreditNote
@@ -575,18 +658,28 @@ async function buildLedgerDocumentPdfAndContext(paymentId) {
         </tr>
       </thead>
       <tbody>
+        ${creditTaxBreakdown ? creditTaxBreakdown.map((tier) => `
+        <tr style="border-bottom: 1px solid #e2e8f0;">
+          <td style="padding: 12px;">${escapeLedgerHtml(reasonText)} (${escapeLedgerHtml(tier.rateLabel || `${tier.rate}% BTW`)})</td>
+          <td style="padding: 12px; text-align: right;">${Number(tier.rate || 0)}%</td>
+          <td style="padding: 12px; text-align: right; font-weight: 700; color: ${accentColor};">-${sym} ${Math.abs(Number(tier.grossAmount || 0)).toFixed(2)}</td>
+        </tr>`).join('') : `
         <tr style="border-bottom: 1px solid #e2e8f0;">
           <td style="padding: 12px;">${escapeLedgerHtml(reasonText)}</td>
           <td style="padding: 12px; text-align: right;">${isCreditNote ? `${taxRate}%` : '—'}</td>
           <td style="padding: 12px; text-align: right; font-weight: 700; color: ${accentColor};">-${sym} ${absAmount.toFixed(2)}</td>
-        </tr>
+        </tr>`}
       </tbody>
     </table>
 
     <div style="margin-left: auto; width: 290px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; font-size: 13px;">
       ${isCreditNote ? `
       <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>${isNl ? 'Subtotaal (excl. BTW)' : 'Net Amount'}:</span><span>-${sym} ${netAmount.toFixed(2)}</span></div>
+      ${creditTaxBreakdown ? creditTaxBreakdown.map((tier) => `
+      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>BTW (${Number(tier.rate || 0)}%):</span><span>-${sym} ${Math.abs(Number(tier.vatAmount || 0)).toFixed(2)}</span></div>
+      `).join('') : `
       <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>BTW (${taxRate}%):</span><span>-${sym} ${taxAmount.toFixed(2)}</span></div>
+      `}
       ` : ''}
       <div style="display: flex; justify-content: space-between; border-top: 2px solid ${accentColor}; margin-top: 6px; padding-top: 8px; font-weight: 800; font-size: 15px;">
         <span>${isNl ? 'Totaal' : 'Total'}:</span>
@@ -703,4 +796,5 @@ module.exports = {
   getFinancialAuditLogs,
   downloadLedgerDocumentPdf,
   sendLedgerDocumentEmail,
+  calculateProRataCreditTaxBreakdown,
 };

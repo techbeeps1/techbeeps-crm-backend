@@ -263,6 +263,43 @@ async function getNextJobIndex(isStaging = false, year = new Date().getFullYear(
 }
 
 /**
+ * Thread-safe atomic customer index allocator.
+ * Guarantee: Zero duplicate customerIndex collisions under concurrency; deleted customer numbers are never reused.
+ */
+async function getNextCustomerIndex() {
+  const Customer = mongoose.models.Customer || require('../models/customer');
+  const seqKey = 'customer_index_seq';
+
+  let counter = await Counter.findById(seqKey);
+  if (!counter) {
+    const lastCustomer = await Customer.findOne({}, 'customerIndex').sort({ customerIndex: -1 }).lean();
+    const maxSeq = lastCustomer && Number.isFinite(Number(lastCustomer.customerIndex)) ? Number(lastCustomer.customerIndex) : 0;
+    try {
+      counter = await Counter.findOneAndUpdate(
+        { _id: seqKey },
+        { $setOnInsert: { seq: maxSeq } },
+        { upsert: true, returnDocument: 'after' }
+      );
+    } catch (e) {
+      counter = await Counter.findById(seqKey);
+    }
+  }
+
+  while (true) {
+    const updatedCounter = await Counter.findOneAndUpdate(
+      { _id: seqKey },
+      { $inc: { seq: 1 } },
+      { returnDocument: 'after', upsert: true }
+    );
+    const candidate = Number(updatedCounter.seq);
+    const exists = await Customer.findOne({ customerIndex: candidate }, '_id').lean();
+    if (!exists) {
+      return candidate;
+    }
+  }
+}
+
+/**
  * Thread-safe monotonic Lead index allocator.
  * Guarantee: Deleted lead numbers are never reused.
  */
@@ -346,6 +383,7 @@ module.exports = {
   getNextReversalIndex,
   getNextQuoteIndex,
   getNextJobIndex,
+  getNextCustomerIndex,
   getNextLeadIndex,
   getNextClaimNumber,
 };

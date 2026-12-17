@@ -12,13 +12,13 @@ const stockSchema = new mongoose.Schema({
         required: true
     },
     receivedOn: {
-        type: Date,default:new Date()
+        type: Date, default: Date.now
     },
     quantity: {
         type: Number, 
     },
-    orderOn:{
-        type:Date,default:new Date()
+    orderOn: {
+        type: Date, default: Date.now
     },
     orderQuantity: {
         type: Number,

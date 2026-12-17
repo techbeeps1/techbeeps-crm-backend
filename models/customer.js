@@ -83,16 +83,17 @@ const customerSchema = new mongoose.Schema({
 
 // { type: this.type }
 customerSchema.pre('save', async function () {
-  if (this.isNew) {
-    try {
-      const lastCustomer = await this.constructor
-        .findOne()
-        .sort({ customerIndex: -1 });
-      this.customerIndex = lastCustomer ? lastCustomer.customerIndex + 1 : 1;
-    } catch (error) {
-      throw error;
-    }
+  if (!this.isNew) return;
+  if (
+    this.customerIndex !== undefined &&
+    this.customerIndex !== null &&
+    Number.isFinite(Number(this.customerIndex)) &&
+    Number(this.customerIndex) > 0
+  ) {
+    return;
   }
+  const { getNextCustomerIndex } = require('../utils/sequenceGenerator');
+  this.customerIndex = await getNextCustomerIndex();
 });
 
 const { applySoftDeleteSchema } = require('../utils/softDeleteUtil');

@@ -73,6 +73,13 @@ const paymentSchema = new mongoose.Schema({
     netAmount: {
         type: Number
     },
+    taxBreakdown: [{
+        rate: { type: Number },
+        rateLabel: { type: String },
+        grossAmount: { type: Number },
+        netAmount: { type: Number },
+        vatAmount: { type: Number },
+    }],
     reference: {
         type: String,
         default: ''

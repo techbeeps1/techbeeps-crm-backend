@@ -660,10 +660,12 @@ exports.financeDetail = async (req, res) => {
         },
         commercialTerms: {
           quoteValidityDays: 30,
-          depositPercentage: 25,
-          balancePercentage: 75,
+          hasConfiguredDeposit: Boolean(Number(finance.depositRequired || 0) > 0 || Number(companyDoc.depositPercentage || 0) > 0),
+          depositRequired: Number(finance.depositRequired || 0),
+          depositPercentage: Number(companyDoc.depositPercentage || 25),
+          balancePercentage: Number(companyDoc.balancePercentage || 75),
           governingTerms: 'Algemene Voorwaarden voor Verhuizingen (AVV)',
-          insuranceCoverage: 'Transit cargo insured up to €100,000 under AVV standards',
+          insuranceCoverage: (companyDoc.insuranceCoverage || '').trim(),
           cancellationNoticeHours: 48,
           bankDetails: {
             bankName: resolvedBankName,

@@ -2,7 +2,7 @@ const fs = require('fs');
 const puppeteer = require('puppeteer-core');
 const chromePath = 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe';
 const jwt = require('jsonwebtoken');
-require('dotenv').config();
+require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
 require('../utils/testEnvironmentGuard').assertSafeTestEnvironment();
 
 async function verifySanitizedFurniture() {
