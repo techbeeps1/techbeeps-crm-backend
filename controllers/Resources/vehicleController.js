@@ -33,12 +33,38 @@ const cleanVehiclePayload = (data) => {
     }
   }
 
-  // Strip unnecessary and sensitive Fuel Card PIN & CVC fields (Task 39)
+const maskFuelCardNumber = (raw) => {
+  if (raw === undefined || raw === null) return '';
+  const digits = String(raw).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length < 4) return '****';
+  return `**** **** **** ${digits.slice(-4)}`;
+};
+
+const sanitizeVehicleResponse = (doc) => {
+  if (!doc) return doc;
+  const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  if (obj.fuelCard && typeof obj.fuelCard === 'object') {
+    obj.fuelCard = { ...obj.fuelCard };
+    delete obj.fuelCard.cvc;
+    delete obj.fuelCard.pincode;
+    delete obj.fuelCard.pin;
+    if (obj.fuelCard.cardNumber !== undefined && obj.fuelCard.cardNumber !== null && obj.fuelCard.cardNumber !== '') {
+      obj.fuelCard.cardNumber = maskFuelCardNumber(obj.fuelCard.cardNumber);
+    }
+  }
+  return obj;
+};
+
+// Strip unnecessary and sensitive Fuel Card PIN, CVC & full card number (Task 39)
   if (cleaned.fuelCard) {
     cleaned.fuelCard = { ...cleaned.fuelCard };
     delete cleaned.fuelCard.cvc;
     delete cleaned.fuelCard.pincode;
     delete cleaned.fuelCard.pin;
+    if (cleaned.fuelCard.cardNumber !== undefined && cleaned.fuelCard.cardNumber !== null) {
+      cleaned.fuelCard.cardNumber = maskFuelCardNumber(cleaned.fuelCard.cardNumber);
+    }
   }
 
   // Convert numeric fields properly if provided (keep contents as text/mixed for passengers or custom text)
@@ -70,7 +96,7 @@ exports.createVehicle = async (req, res) => {
     }
     const vehicle = new Vehicle(cleanedData);
     const savedVehicle = await vehicle.save();
-    res.status(201).json(savedVehicle);
+    res.status(201).json(sanitizeVehicleResponse(savedVehicle));
   } catch (error) {
     console.error("Error creating vehicle:", error);
     if (error && error.code === 11000) {
@@ -88,7 +114,7 @@ exports.createVehicle = async (req, res) => {
 exports.getAllVehicles = async (req, res) => {
   try {
     const vehicles = await Vehicle.find().sort({ createdAt: -1 });
-    res.status(200).json(vehicles);
+    res.status(200).json(vehicles.map(sanitizeVehicleResponse));
   } catch (error) {
     console.error("Error fetching vehicles:", error);
     res.status(500).json({ message: error.message });
@@ -100,7 +126,7 @@ exports.getVehicleById = async (req, res) => {
   try {
     const vehicle = await Vehicle.findById(req.params.id);
     if (!vehicle) return res.status(404).json({ message: "Vehicle not found" });
-    res.status(200).json(vehicle);
+    res.status(200).json(sanitizeVehicleResponse(vehicle));
   } catch (error) {
     console.error("Error fetching vehicle by ID:", error);
     res.status(500).json({ message: error.message });
@@ -126,7 +152,7 @@ exports.updateVehicleById = async (req, res) => {
     }
     const updatedVehicle = await Vehicle.findByIdAndUpdate(req.params.id, cleanedData, { new: true, runValidators: true });
     if (!updatedVehicle) return res.status(404).json({ message: "Vehicle not found" });
-    res.status(200).json(updatedVehicle);
+    res.status(200).json(sanitizeVehicleResponse(updatedVehicle));
   } catch (error) {
     console.error("Error updating vehicle:", error);
     if (error && error.code === 11000) {

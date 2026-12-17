@@ -358,7 +358,18 @@ server.use((req, res, next) => {
 // Task 19 [UM3-076]: Centralized Safe Error Middleware (Strips raw database errors & stack traces)
 server.use(errorMiddleware);
 
+function assertRequiredSecrets() {
+  if (!process.env.JWT_SECRET || !String(process.env.JWT_SECRET).trim()) {
+    console.error('[FATAL] JWT_SECRET environment variable is required. Refusing to start server.');
+    if (require.main === module) {
+      process.exit(1);
+    }
+    throw new Error('JWT_SECRET environment variable is required');
+  }
+}
+
 async function startServer() {
+  assertRequiredSecrets();
   try {
     await connectToMongoDB();
     const port = process.env.PORT || 8080;
@@ -368,6 +379,10 @@ async function startServer() {
   } catch (error) {
     console.error("Failed to start server:", error);
   }
+}
+
+if (process.env.NODE_ENV === 'production') {
+  assertRequiredSecrets();
 }
 
 if (require.main === module) {
