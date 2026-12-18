@@ -2,7 +2,9 @@ const mongoose = require('mongoose');
 const pricingEngine = require('../services/pricingEngineV3Service');
 const PricingSettings = require('../models/pricingSettingsModel');
 
-const round2 = (x) => Math.round(Number(x || 0) * 100) / 100;
+const { roundToCents } = require('../utils/moneyCalculator');
+
+const round2 = (x) => roundToCents(x);
 
 /**
  * Controller for Pricing Engine v3

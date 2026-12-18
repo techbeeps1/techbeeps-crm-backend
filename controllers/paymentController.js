@@ -6,7 +6,8 @@ const { calculateInvoiceBalance, syncInvoiceLedgerBalance, roundToCents } = requ
 const { getNextCreditNoteIndex, getNextReversalIndex, isStagingEnvironment } = require('../utils/sequenceGenerator');
 const { logFinancialEvent } = require('../utils/auditLogger');
 const { resolveTaxRate } = require('../utils/taxCatalog');
-const { computeStatutoryTaxBreakdown } = require('../utils/statutoryInvoice');
+const { computeStatutoryTaxBreakdown, formatCurrencyForPdf } = require('../utils/statutoryInvoice');
+const { formatFixedDecimals } = require('../utils/moneyCalculator');
 
 /**
  * Pro-rata multi-rate VAT reconciliation for Credit Notes against the original invoice.
@@ -148,8 +149,8 @@ const recordPayment = async (req, res) => {
     // 3. Server Overpayment Guard
     const balanceInfoBefore = await calculateInvoiceBalance(invoice);
     if (cleanAmount > balanceInfoBefore.balanceDue + 0.005) {
-      const openFormatted = balanceInfoBefore.balanceDue.toFixed(2).replace('.', ',');
-      const enteredFormatted = cleanAmount.toFixed(2).replace('.', ',');
+      const openFormatted = formatFixedDecimals(balanceInfoBefore.balanceDue, 2).replace('.', ',');
+      const enteredFormatted = formatFixedDecimals(cleanAmount, 2).replace('.', ',');
       const friendlyMsg = balanceInfoBefore.balanceDue <= 0
         ? 'This invoice is already fully paid or credited (open balance: €0,00).'
         : `The payment amount (€${enteredFormatted}) is higher than the open balance (€${openFormatted}). Please enter €${openFormatted} or less.`;
@@ -364,8 +365,8 @@ const issueCreditNote = async (req, res) => {
 
     const balanceInfoBefore = await calculateInvoiceBalance(invoice);
     if (cleanAmount > balanceInfoBefore.balanceDue + 0.005) {
-      const openFormatted = balanceInfoBefore.balanceDue.toFixed(2).replace('.', ',');
-      const enteredFormatted = cleanAmount.toFixed(2).replace('.', ',');
+      const openFormatted = formatFixedDecimals(balanceInfoBefore.balanceDue, 2).replace('.', ',');
+      const enteredFormatted = formatFixedDecimals(cleanAmount, 2).replace('.', ',');
       const friendlyMsg = balanceInfoBefore.balanceDue <= 0
         ? 'This invoice has no remaining open balance to credit (€0,00).'
         : `The credit note amount (€${enteredFormatted}) is higher than the open balance (€${openFormatted}). Please enter €${openFormatted} or less.`;
@@ -603,6 +604,9 @@ async function buildLedgerDocumentPdfAndContext(paymentId) {
   };
   const appSettings = (await AppSettings.findOne().lean()) || {};
   const sym = appSettings.currencySymbol || '€';
+  const currency = appSettings.currency || 'EUR';
+  const dec = appSettings.currencyDecimals !== undefined ? appSettings.currencyDecimals : 2;
+  const fmtNeg = (n) => `-${formatCurrencyForPdf(Math.abs(Number(n) || 0), { symbol: sym, decimals: dec, currency })}`;
 
   const customer = invoice.customer || {};
   const customerName = `${customer.firstName || ''} ${customer.lastName || ''}`.trim() || customer.companyName || 'Customer';
@@ -670,28 +674,28 @@ async function buildLedgerDocumentPdfAndContext(paymentId) {
         <tr style="border-bottom: 1px solid #e2e8f0;">
           <td style="padding: 12px;">${escapeLedgerHtml(reasonText)} (${escapeLedgerHtml(tier.rateLabel || `${tier.rate}% BTW`)})</td>
           <td style="padding: 12px; text-align: right;">${Number(tier.rate || 0)}%</td>
-          <td style="padding: 12px; text-align: right; font-weight: 700; color: ${accentColor};">-${sym} ${Math.abs(Number(tier.grossAmount || 0)).toFixed(2)}</td>
+          <td style="padding: 12px; text-align: right; font-weight: 700; color: ${accentColor};">${fmtNeg(tier.grossAmount)}</td>
         </tr>`).join('') : `
         <tr style="border-bottom: 1px solid #e2e8f0;">
           <td style="padding: 12px;">${escapeLedgerHtml(reasonText)}</td>
           <td style="padding: 12px; text-align: right;">${isCreditNote ? `${taxRate}%` : '—'}</td>
-          <td style="padding: 12px; text-align: right; font-weight: 700; color: ${accentColor};">-${sym} ${absAmount.toFixed(2)}</td>
+          <td style="padding: 12px; text-align: right; font-weight: 700; color: ${accentColor};">${fmtNeg(absAmount)}</td>
         </tr>`}
       </tbody>
     </table>
 
     <div style="margin-left: auto; width: 290px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; font-size: 13px;">
       ${isCreditNote ? `
-      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>${isNl ? 'Subtotaal (excl. BTW)' : 'Net Amount'}:</span><span>-${sym} ${netAmount.toFixed(2)}</span></div>
+      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>${isNl ? 'Subtotaal (excl. BTW)' : 'Net Amount'}:</span><span>${fmtNeg(netAmount)}</span></div>
       ${creditTaxBreakdown ? creditTaxBreakdown.map((tier) => `
-      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>BTW (${Number(tier.rate || 0)}%):</span><span>-${sym} ${Math.abs(Number(tier.vatAmount || 0)).toFixed(2)}</span></div>
+      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>BTW (${Number(tier.rate || 0)}%):</span><span>${fmtNeg(tier.vatAmount)}</span></div>
       `).join('') : `
-      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>BTW (${taxRate}%):</span><span>-${sym} ${taxAmount.toFixed(2)}</span></div>
+      <div style="display: flex; justify-content: space-between; padding: 3px 0;"><span>BTW (${taxRate}%):</span><span>${fmtNeg(taxAmount)}</span></div>
       `}
       ` : ''}
       <div style="display: flex; justify-content: space-between; border-top: 2px solid ${accentColor}; margin-top: 6px; padding-top: 8px; font-weight: 800; font-size: 15px;">
         <span>${isNl ? 'Totaal' : 'Total'}:</span>
-        <span style="color: ${accentColor};">-${sym} ${absAmount.toFixed(2)}</span>
+        <span style="color: ${accentColor};">${fmtNeg(absAmount)}</span>
       </div>
     </div>
 
@@ -766,7 +770,7 @@ const sendLedgerDocumentEmail = async (req, res) => {
         extraData: {
           documentNumber: ctx.documentNumber,
           documentDate: ctx.documentDate,
-          amount: ctx.absAmount.toFixed(2),
+          amount: formatFixedDecimals(ctx.absAmount, 2),
           reason: ctx.reasonText,
         },
       },

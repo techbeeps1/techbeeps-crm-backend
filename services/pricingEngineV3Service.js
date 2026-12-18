@@ -2152,10 +2152,12 @@ function attachSettingsVersion(obj, version) {
   return obj;
 }
 
+const { roundToCents } = require('../utils/moneyCalculator');
+
 function buildAmountSources(S, K, b, r, version) {
   const v = Number(version) || 3;
   const verLabel = `v${v}`;
-  const round2 = (x) => Math.round(Number(x || 0) * 100) / 100;
+  const round2 = (x) => roundToCents(x);
   const truckId = b.w && b.w.id ? b.w.id : (K.wagen || 'bak');
   const labourCostKey = S.arbeid && S.arbeid.kost_modus === 'vast'
     ? 'arbeid.kost_vast'
@@ -2824,10 +2826,10 @@ function evaluateQuoteBasisAndMargin(job, overrideExVatPrice, settings = DEFAULT
       settingsVersion: res.settingsVersion || 3,
       calculatedAt: new Date(),
       job,
-      costPriceExclVat: Math.round(res.kost * 100) / 100,
-      fixedPriceExclVat: Math.round(res.vastEx * 100) / 100,
-      fixedPriceShown: Math.round(res.vastShow * 100) / 100,
-      hourlyIndicationShown: Math.round(res.uurShow * 100) / 100,
+      costPriceExclVat: roundToCents(res.kost),
+      fixedPriceExclVat: roundToCents(res.vastEx),
+      fixedPriceShown: roundToCents(res.vastShow),
+      hourlyIndicationShown: roundToCents(res.uurShow),
       vatTreatment: res.regime,
       vatRate: res.btw,
       days: res.dagen,
@@ -2843,7 +2845,7 @@ function evaluateQuoteBasisAndMargin(job, overrideExVatPrice, settings = DEFAULT
     marginApproval: {
       required: requiresApproval,
       status: requiresApproval ? 'PENDING' : 'NOT_REQUIRED',
-      achievedMarginPercent: Math.round(achievedMargin * 100) / 100,
+      achievedMarginPercent: roundToCents(achievedMargin),
       thresholdPercent: threshold,
       requestedAt: requiresApproval ? new Date() : undefined,
     },

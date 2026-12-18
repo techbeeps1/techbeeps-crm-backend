@@ -16,8 +16,10 @@ const DEFAULT_DEPOT = {
   coords: [4.9221, 52.3387], // [lon, lat]
 };
 
+const { roundToCents } = require('./moneyCalculator');
+
 function roundToTwo(num) {
-  return Math.round((Number(num || 0) + Number.EPSILON) * 100) / 100;
+  return roundToCents(num);
 }
 
 /**

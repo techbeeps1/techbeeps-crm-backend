@@ -730,15 +730,13 @@ async function generatePdf(htmlContent, data) {
   }
   data = { ...data, company: normalizedCompany, logoUrl: normalizedCompany.logoUrl };
 
+  const { generateBtwSpecificationHtml, generatePaymentInstructionsHtml, generateTotalsBreakdownHtml, sanitizeLegalPdfHtml, formatCurrencyForPdf } = require('../utils/statutoryInvoice');
+
   const sym = data.currencySymbol || '€';
   const pos = data.currencyPosition || 'before';
   const dec = data.currencyDecimals !== undefined ? data.currencyDecimals : 2;
-  const fmt = (num) => {
-    const val = Number(num || 0).toFixed(dec);
-    return pos === 'after' ? `${val} ${sym}` : `${sym} ${val}`;
-  };
-
-  const { generateBtwSpecificationHtml, generatePaymentInstructionsHtml, generateTotalsBreakdownHtml, sanitizeLegalPdfHtml } = require('../utils/statutoryInvoice');
+  const currency = data.currency || 'EUR';
+  const fmt = (num) => formatCurrencyForPdf(num, { symbol: sym, position: pos, decimals: dec, currency });
 
   const rows = (data.invoice?.items || []).map((item, idx) => {
     const isEnabled = item.enabled !== false && item.enabled !== 'false';

@@ -102,6 +102,7 @@ function formatEnumDisplay(key, locale = 'en') {
 }
 
 const { formatAmsterdamDate, formatAmsterdamTime } = require('./timezoneUtil');
+const { roundToCents, formatFixedDecimals } = require('./moneyCalculator');
 
 /**
  * Format statutory Dutch Date DD-MM-YYYY in Europe/Amsterdam timezone
@@ -138,14 +139,15 @@ function formatDutchTime(val, useSystemTimezone = false) {
  * Format Money according to Dutch convention (e.g. € 1.234,56)
  */
 function formatDutchMoney(amount, locale = 'nl') {
-  const num = Number(amount) || 0;
+  const rounded = roundToCents(amount);
   if (locale === 'nl') {
-    const parts = num.toFixed(2).split('.');
+    const isNeg = rounded < 0;
+    const parts = formatFixedDecimals(Math.abs(rounded), 2).split('.');
     const integerPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     const decimalPart = parts[1];
-    return `€ ${integerPart},${decimalPart}`;
+    return `${isNeg ? '-€ ' : '€ '}${integerPart},${decimalPart}`;
   }
-  return `€ ${num.toFixed(2)}`;
+  return `${rounded < 0 ? '-€ ' : '€ '}${formatFixedDecimals(Math.abs(rounded), 2)}`;
 }
 
 function isDutchCustomer(customer) {

@@ -2,6 +2,7 @@ const DamageClaim = require('../models/damageClaimModel');
 const jobSchedule = require('../models/jobSchedule');
 const Customer = require('../models/customer');
 const User = require('../models/user');
+const { roundToCents, formatFixedDecimals } = require('../utils/moneyCalculator');
 
 const getUserContext = (req) => {
   const user = req.user || {};
@@ -158,10 +159,10 @@ exports.getDamageClaims = async (req, res) => {
       data: claims,
       summary: {
         totalClaimsCount,
-        totalClaimedAmount: Number(totalClaimedAmount.toFixed(2)),
-        totalApprovedAmount: Number(totalApprovedAmount.toFixed(2)),
-        totalSettledAmount: Number(totalSettledAmount.toFixed(2)),
-        totalDeductibleAmount: Number(totalDeductibleAmount.toFixed(2)),
+        totalClaimedAmount: roundToCents(totalClaimedAmount),
+        totalApprovedAmount: roundToCents(totalApprovedAmount),
+        totalSettledAmount: roundToCents(totalSettledAmount),
+        totalDeductibleAmount: roundToCents(totalDeductibleAmount),
         activeReviewCount: reportedCount + underReviewCount + inspectionScheduledCount,
         reportedCount,
         underReviewCount,
@@ -249,7 +250,7 @@ exports.createDamageClaim = async (req, res) => {
         damageType: it.damageType || 'Scratch / Dent',
         quantity: parseInt(it.quantity, 10) || 1,
         estimatedOriginalValue: parseFloat(it.estimatedOriginalValue) || 0,
-        claimedAmount: Number(itClaimAmt.toFixed(2)),
+        claimedAmount: roundToCents(itClaimAmt),
         approvedAmount: 0,
         evidencePhotos: Array.isArray(it.evidencePhotos) ? it.evidencePhotos : [],
         repairQuoteUrl: (it.repairQuoteUrl || '').trim(),
@@ -266,7 +267,7 @@ exports.createDamageClaim = async (req, res) => {
     }
 
     const dedAmt = parseFloat(deductibleAmount);
-    const resolvedDeductible = !isNaN(dedAmt) && dedAmt >= 0 ? Number(dedAmt.toFixed(2)) : 0;
+    const resolvedDeductible = !isNaN(dedAmt) && dedAmt >= 0 ? roundToCents(dedAmt) : 0;
 
     // Lookup Job index if jobId provided
     let resolvedJobIndex = '';
@@ -293,7 +294,7 @@ exports.createDamageClaim = async (req, res) => {
       insuranceType: insuranceType || 'Standard Transit Liability',
       policyNumber: (policyNumber || '').trim(),
       deductibleAmount: resolvedDeductible,
-      totalClaimedAmount: Number(calculatedTotalClaimed.toFixed(2)),
+      totalClaimedAmount: roundToCents(calculatedTotalClaimed),
       totalApprovedAmount: 0,
       deductibleApplied: 0,
       netSettlementAmount: 0,
@@ -412,7 +413,7 @@ exports.updateDamageClaim = async (req, res) => {
           return res.status(422).json({
             success: false,
             code: 'ITEM_APPROVED_EXCEEDS_CLAIMED',
-            message: `Approved amount (€${itAppAmt.toFixed(2)}) for item '${it.itemName}' cannot exceed item claimed amount (€${itClaimAmt.toFixed(2)}).`,
+            message: `Approved amount (€${formatFixedDecimals(itAppAmt, 2)}) for item '${it.itemName}' cannot exceed item claimed amount (€${formatFixedDecimals(itClaimAmt, 2)}).`,
           });
         }
         calcClaimed += itClaimAmt;
@@ -423,8 +424,8 @@ exports.updateDamageClaim = async (req, res) => {
           damageType: it.damageType || 'Scratch / Dent',
           quantity: parseInt(it.quantity, 10) || 1,
           estimatedOriginalValue: parseFloat(it.estimatedOriginalValue) || 0,
-          claimedAmount: Number(itClaimAmt.toFixed(2)),
-          approvedAmount: Number(itAppAmt.toFixed(2)),
+          claimedAmount: roundToCents(itClaimAmt),
+          approvedAmount: roundToCents(itAppAmt),
           evidencePhotos: Array.isArray(it.evidencePhotos) ? it.evidencePhotos : [],
           repairQuoteUrl: (it.repairQuoteUrl || '').trim(),
           notes: (it.notes || '').trim(),
@@ -432,11 +433,11 @@ exports.updateDamageClaim = async (req, res) => {
       }
 
       claim.items = updatedItems;
-      claim.totalClaimedAmount = Number(calcClaimed.toFixed(2));
+      claim.totalClaimedAmount = roundToCents(calcClaimed);
       if (calcApproved > 0) {
-        claim.totalApprovedAmount = Number(calcApproved.toFixed(2));
+        claim.totalApprovedAmount = roundToCents(calcApproved);
         const net = Math.max(0, calcApproved - (claim.deductibleApplied || 0));
-        claim.netSettlementAmount = Number(net.toFixed(2));
+        claim.netSettlementAmount = roundToCents(net);
       }
     }
 
@@ -563,7 +564,7 @@ exports.updateClaimStatusAndSettlement = async (req, res) => {
       let sumApproved = 0;
       for (const it of claim.items) {
         if (itemApprovedAmounts[it._id] !== undefined) {
-          const itApp = Number(parseFloat(itemApprovedAmounts[it._id]).toFixed(2)) || 0;
+          const itApp = roundToCents(parseFloat(itemApprovedAmounts[it._id])) || 0;
           if (itApp < 0) {
             return res.status(400).json({
               success: false,
@@ -575,7 +576,7 @@ exports.updateClaimStatusAndSettlement = async (req, res) => {
             return res.status(422).json({
               success: false,
               code: 'ITEM_APPROVED_EXCEEDS_CLAIMED',
-              message: `Approved amount (€${itApp.toFixed(2)}) for item '${it.itemName}' cannot exceed item claimed amount (€${it.claimedAmount.toFixed(2)}).`,
+              message: `Approved amount (€${formatFixedDecimals(itApp, 2)}) for item '${it.itemName}' cannot exceed item claimed amount (€${formatFixedDecimals(it.claimedAmount, 2)}).`,
             });
           }
           it.approvedAmount = itApp;
@@ -583,14 +584,14 @@ exports.updateClaimStatusAndSettlement = async (req, res) => {
         sumApproved += (it.approvedAmount || 0);
       }
       if (totalApprovedAmount === undefined && sumApproved > 0) {
-        claim.totalApprovedAmount = Number(sumApproved.toFixed(2));
+        claim.totalApprovedAmount = roundToCents(sumApproved);
       }
     }
 
     // 5. Approved & Settled Financial Validations
     if (['Approved', 'Partially Approved', 'Settled'].includes(status)) {
       if (totalApprovedAmount !== undefined) {
-        const approvedNum = Number(parseFloat(totalApprovedAmount).toFixed(2));
+        const approvedNum = roundToCents(parseFloat(totalApprovedAmount));
         if (isNaN(approvedNum) || approvedNum <= 0) {
           return res.status(400).json({
             success: false,
@@ -602,14 +603,14 @@ exports.updateClaimStatusAndSettlement = async (req, res) => {
           return res.status(422).json({
             success: false,
             code: 'APPROVED_EXCEEDS_CLAIMED',
-            message: `Approved amount (€${approvedNum.toFixed(2)}) cannot exceed total claimed amount (€${claim.totalClaimedAmount.toFixed(2)}).`,
+            message: `Approved amount (€${formatFixedDecimals(approvedNum, 2)}) cannot exceed total claimed amount (€${formatFixedDecimals(claim.totalClaimedAmount, 2)}).`,
           });
         }
         claim.totalApprovedAmount = approvedNum;
       }
 
       if (deductibleApplied !== undefined) {
-        const dedNum = Number(parseFloat(deductibleApplied).toFixed(2)) || 0;
+        const dedNum = roundToCents(parseFloat(deductibleApplied)) || 0;
         if (dedNum < 0) {
           return res.status(400).json({
             success: false,
@@ -624,7 +625,7 @@ exports.updateClaimStatusAndSettlement = async (req, res) => {
 
       // Strict net settlement formula: max(0, approved - deductible)
       const net = Math.max(0, (claim.totalApprovedAmount || 0) - (claim.deductibleApplied || 0));
-      claim.netSettlementAmount = Number(net.toFixed(2));
+      claim.netSettlementAmount = roundToCents(net);
       claim.status = status;
     } else if (status && status !== 'Rejected') {
       claim.status = status;

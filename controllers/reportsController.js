@@ -1,6 +1,7 @@
 const Quote = require('../models/finance');
 const Invoice = require('../models/invoice');
 const Appointment = require('../models/appointmentModel');
+const { roundToCents } = require('../utils/moneyCalculator');
 
 function parseDateRange(startDate, endDate) {
   const end = endDate ? new Date(endDate) : new Date();
@@ -50,7 +51,7 @@ exports.getReportsSummary = async (req, res) => {
       const s = String(q.Status || '').trim().toLowerCase();
       return s === 'accepted' || s === 'converted' || s === 'approved';
     }).length;
-    const conversionRate = totalQuotes > 0 ? +((acceptedQuotes / totalQuotes) * 100).toFixed(2) : 0;
+    const conversionRate = totalQuotes > 0 ? roundToCents((acceptedQuotes / totalQuotes) * 100) : 0;
 
     // 2. Revenue per Month
     const revenueMap = {};
@@ -69,8 +70,8 @@ exports.getReportsSummary = async (req, res) => {
       .sort((a, b) => a.month.localeCompare(b.month))
       .map((r) => ({
         ...r,
-        totalInvoiced: +r.totalInvoiced.toFixed(2),
-        totalPaid: +r.totalPaid.toFixed(2),
+        totalInvoiced: roundToCents(r.totalInvoiced),
+        totalPaid: roundToCents(r.totalPaid),
       }));
 
     // 3. Hours per Employee
@@ -99,7 +100,7 @@ exports.getReportsSummary = async (req, res) => {
     }
     const hoursByEmployee = Object.values(hoursMap)
       .sort((a, b) => b.totalHours - a.totalHours)
-      .map((h) => ({ ...h, totalHours: +h.totalHours.toFixed(2) }));
+      .map((h) => ({ ...h, totalHours: roundToCents(h.totalHours) }));
 
     return res.status(200).json({
       success: true,

@@ -1,10 +1,5 @@
 const mongoose = require('mongoose');
-
-function roundToCents(val) {
-  const num = Number(val);
-  if (isNaN(num)) return 0;
-  return Math.round((num + Number.EPSILON) * 100) / 100;
-}
+const { roundToCents } = require('./moneyCalculator');
 
 /**
  * Pure calculation function: determines paid, credited, balanceDue and paymentStatus

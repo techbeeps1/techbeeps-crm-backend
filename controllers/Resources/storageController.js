@@ -7,6 +7,8 @@ const AppSettings = require('../../models/appSettingModel');
 const { renderEmailTemplate } = require('../../utils/emailTemplateUtil');
 const { validateWarehouseCapacity, calculateWarehouseAllocation, computeStorageUnitLoad } = require('../../utils/storageCapacityEngine');
 const { findPendingStorageBillings, processRecurringStorageBilling, computeStoragePeriodAmount } = require('../../utils/storageBillingScheduler');
+const { roundToCents, formatFixedDecimals } = require('../../utils/moneyCalculator');
+const { formatCurrencyForPdf } = require('../../utils/statutoryInvoice');
 
 const nodemailer = require('nodemailer');
 
@@ -440,10 +442,10 @@ function buildStoragePdfData({ storage, company, appSettings, lastInvoiceDate })
             description: `Storage Rental (${storage.invoicingPeriod || 'Monthly'})${storage.warehouse?.name ? ` - ${storage.warehouse.name}` : ''}`,
             quantity: fin.quantity,
             price: lineUnitPrice,
-            unitPrice: lineUnitPrice.toFixed(dec),
+            unitPrice: formatFixedDecimals(lineUnitPrice, dec),
             btw: String(fin.vatRate),
             vatRate: fin.vatRate,
-            total: fin.total.toFixed(dec),
+            total: formatFixedDecimals(fin.total, dec),
         },
     ];
     return {
@@ -457,18 +459,18 @@ function buildStoragePdfData({ storage, company, appSettings, lastInvoiceDate })
             issueDate: formatDate(issueDateObj),
             dueDate: formatDate(dueDateObj),
             items,
-            subTotal: fin.subtotal.toFixed(dec),
-            subtotal: fin.subtotal.toFixed(dec),
+            subTotal: formatFixedDecimals(fin.subtotal, dec),
+            subtotal: formatFixedDecimals(fin.subtotal, dec),
             btw: fin.btwString,
-            vatAmount: fin.vatAmount.toFixed(dec),
-            total: fin.total.toFixed(dec),
-            totalAmount: fin.total.toFixed(dec),
-            grandTotal: fin.total.toFixed(dec),
+            vatAmount: formatFixedDecimals(fin.vatAmount, dec),
+            total: formatFixedDecimals(fin.total, dec),
+            totalAmount: formatFixedDecimals(fin.total, dec),
+            grandTotal: formatFixedDecimals(fin.total, dec),
             vatPercentage: fin.vatRate,
             includingVat: storage.includingVat || 'Including VAT',
         },
         items,
-        totalAmount: fin.total.toFixed(dec),
+        totalAmount: formatFixedDecimals(fin.total, dec),
         lastInvoiceDate,
         startDate: storage.invoicingStartDate?.toLocaleString(),
         endDate: lastInvoiceDate ? new Date(lastInvoiceDate)?.toLocaleString() : '',
@@ -652,19 +654,18 @@ async function generatePdf(htmlContent, data) {
   const sym = data.currencySymbol || '€';
   const pos = data.currencyPosition || 'before';
   const dec = data.currencyDecimals !== undefined ? data.currencyDecimals : 2;
-  const fmt = (num) => {
-    const val = Number(num || 0).toFixed(dec);
-    return pos === 'after' ? `${val} ${sym}` : `${sym} ${val}`;
-  };
+  const currency = data.currency || 'EUR';
+  const fmt = (num) => formatCurrencyForPdf(num, { symbol: sym, position: pos, decimals: dec, currency });
 
   const items = (data.invoice && data.invoice.items) || [];
   const rows = items
     .map(
       (item, idx) => {
         const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-        const qty = Number(item.quantity) || 1;
+        const rawQty = item.quantity;
+        const qty = (rawQty !== undefined && rawQty !== null && rawQty !== '') ? Number(rawQty) : 0;
         const price = Number(item.price) || 0;
-        const lineTotal = qty * price;
+        const lineTotal = roundToCents(qty * price);
         const btw = item.btw !== undefined && item.btw !== null ? item.btw : 21;
         return `
         <tr style="border-bottom: 1px solid #e2e8f0; background-color: ${bg};">
@@ -823,7 +824,7 @@ exports.getPendingRecurringBilling = async (req, res) => {
             success: true,
             asOfDate: targetDate.toISOString(),
             pendingCount: pendingItems.length,
-            totalPendingAmount: Math.round(totalPendingAmount * 100) / 100,
+            totalPendingAmount: roundToCents(totalPendingAmount),
             pendingItems
         });
     } catch (error) {

@@ -1,5 +1,23 @@
-const { roundToCents, calculateCommercialTotals } = require('./moneyCalculator');
+const { roundToCents, formatFixedDecimals, calculateCommercialTotals } = require('./moneyCalculator');
 const { resolveTaxRate } = require('./taxCatalog');
+
+function formatCurrencyForPdf(amount, { symbol = '€', position = 'before', decimals = 2, currency = 'EUR' } = {}) {
+  const dec = Number.isInteger(decimals) && decimals >= 0 && decimals <= 6 ? decimals : 2;
+  const rounded = roundToCents(amount, dec);
+  const isNeg = rounded < 0;
+  const abs = Math.abs(rounded);
+  const isEur = String(currency || 'EUR').toUpperCase() === 'EUR' || symbol === '€';
+  let valStr;
+  if (isEur) {
+    const parts = formatFixedDecimals(abs, dec).split('.');
+    const intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    valStr = parts.length > 1 ? `${intPart},${parts[1]}` : intPart;
+  } else {
+    valStr = abs.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  }
+  const signedVal = isNeg ? `-${valStr}` : valStr;
+  return position === 'after' ? `${signedVal} ${symbol}` : `${symbol} ${signedVal}`;
+}
 
 const APPROVED_COMPANY_DETAILS = {
   companyName: 'Universal Movers B.V.',
@@ -52,6 +70,7 @@ function computeStatutoryTaxBreakdown(items = [], subTotal = 0, discountAmount =
   const breakdownMap = {};
 
   (items || []).forEach(item => {
+    if (!item || item.enabled === false || item.enabled === 'false') return;
     const rate = resolveTaxRate ? resolveTaxRate(item.btw) : (Number(item.btw) || 0);
     const rawQty = item.quantity;
     const qty = (rawQty !== undefined && rawQty !== null && rawQty !== '') ? Number(rawQty) : 0;
@@ -115,7 +134,7 @@ function computeStatutoryTaxBreakdown(items = [], subTotal = 0, discountAmount =
 
 function generateBtwSpecificationHtml(breakdown = [], sym = '€', fmtFn) {
   if (!breakdown || breakdown.length === 0) return '';
-  const fmt = fmtFn || ((n) => `${sym} ${Number(n || 0).toFixed(2)}`);
+  const fmt = fmtFn || ((n) => formatCurrencyForPdf(n, { symbol: sym }));
 
   const rows = breakdown.map(b => `
     <tr style="border-bottom: 1px solid #e2e8f0; font-size: 11px;">
@@ -172,7 +191,7 @@ function generatePaymentInstructionsHtml(company = {}, sym = '€') {
 }
 
 function generateTotalsBreakdownHtml(invoice = {}, sym = '€', fmtFn, locale = 'en') {
-  const fmt = fmtFn || ((n) => `${sym} ${Number(n || 0).toFixed(2)}`);
+  const fmt = fmtFn || ((n) => formatCurrencyForPdf(n, { symbol: sym }));
   const isNl = String(locale || 'en').toLowerCase().startsWith('nl');
   const subTotal = Number(invoice.subTotal !== undefined ? invoice.subTotal : (invoice.subtotal || 0));
   const discountPct = Number(invoice.discount || 0);
@@ -244,6 +263,7 @@ module.exports = {
   APPROVED_COMPANY_DETAILS,
   formatDutchDate,
   formatCustomerAddress,
+  formatCurrencyForPdf,
   computeStatutoryTaxBreakdown,
   generateBtwSpecificationHtml,
   generatePaymentInstructionsHtml,

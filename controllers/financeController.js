@@ -585,7 +585,7 @@ exports.financeDetail = async (req, res) => {
     if (!staffUser) {
       const { formatCustomerAddress, computeStatutoryTaxBreakdown, formatDutchDate } = require('../utils/statutoryInvoice');
       const { formatEnumDisplay, ENUM_TRANSLATIONS } = require('../utils/dutchLocaleUtil');
-      const rawBreakdown = computeStatutoryTaxBreakdown(calc.items, calc.subTotal, calc.discount);
+      const rawBreakdown = computeStatutoryTaxBreakdown(calc.items, calc.subTotal, calc.discountedPrice, calc.vat);
       const taxBreakdown = {
         rates: (rawBreakdown || []).map(r => ({
           rate: r.rate,
@@ -981,13 +981,19 @@ async function generatePdf(htmlContent, data) {
   }
   data = { ...data, company: normalizedCompany, logoUrl: normalizedCompany.logoUrl };
 
+  const {
+    generateBtwSpecificationHtml,
+    generatePaymentInstructionsHtml,
+    generateTotalsBreakdownHtml,
+    sanitizeLegalPdfHtml,
+    formatCurrencyForPdf,
+  } = require('../utils/statutoryInvoice');
+
   const sym = data.currencySymbol || '€';
   const pos = data.currencyPosition || 'before';
   const dec = data.currencyDecimals !== undefined ? data.currencyDecimals : 2;
-  const fmt = (num) => {
-    const val = Number(num || 0).toFixed(dec);
-    return pos === 'after' ? `${val} ${sym}` : `${sym} ${val}`;
-  };
+  const currency = data.currency || 'EUR';
+  const fmt = (num) => formatCurrencyForPdf(num, { symbol: sym, position: pos, decimals: dec, currency });
 
   if (data?.invoice) {
     const invObj = data.invoice.toObject ? data.invoice.toObject() : { ...data.invoice };
@@ -1042,13 +1048,6 @@ async function generatePdf(htmlContent, data) {
     htmlContent.includes('<tbody>\r\n{{items}}')
   );
   const itemsHtml = isInsideTable ? rows : fullTableHtml;
-
-  const {
-    generateBtwSpecificationHtml,
-    generatePaymentInstructionsHtml,
-    generateTotalsBreakdownHtml,
-    sanitizeLegalPdfHtml,
-  } = require('../utils/statutoryInvoice');
 
   const taxBreakdownHtml = generateBtwSpecificationHtml(data.invoice?.taxBreakdown?.rates || data.invoice?.taxBreakdown, sym, fmt);
   const paymentInstructionsHtml = generatePaymentInstructionsHtml(data.company, sym);
