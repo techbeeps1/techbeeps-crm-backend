@@ -74,8 +74,8 @@ exports.uploadLogo = async (req, res) => {
           };
           const command = new PutObjectCommand(uploadParams);
           await s3Client.send(command);
-          if (process.env.R2_PUBLIC_URL) {
-            fileUrl = `${process.env.R2_PUBLIC_URL}/${r2FileName}`;
+          if (process.env.R2_PUBLIC_ASSETS_URL) {
+            fileUrl = `${process.env.R2_PUBLIC_ASSETS_URL.replace(/\/+$/, '')}/${r2FileName}`;
           }
         } catch (r2Err) {
           console.warn("R2 upload skipped/failed, using local storage:", r2Err.message);

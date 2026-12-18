@@ -1,4 +1,23 @@
-const DEFAULT_R2_LOGO = 'https://pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f.r2.dev/logos/universal_movers_logo.png';
+const LEGACY_R2_LOGO = 'https://pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f.r2.dev/logos/universal_movers_logo.png';
+const DEFAULT_LOCAL_LOGO = '/uploads/universal_movers_logo.png';
+const DEFAULT_R2_LOGO = DEFAULT_LOCAL_LOGO;
+
+function inlineLocalLogoDataUri(logoUrl) {
+  const fs = require('fs');
+  const path = require('path');
+  const resolved = resolveCompanyLogoUrl(logoUrl);
+  if (!resolved) return resolved;
+  const match = resolved.match(/\/uploads\/([^?#]+)/i);
+  if (match && match[1] && !match[1].includes('..')) {
+    const localLogoPath = path.join(__dirname, '..', 'uploads', match[1]);
+    if (fs.existsSync(localLogoPath)) {
+      const ext = path.extname(localLogoPath).toLowerCase().replace('.', '') || 'png';
+      const mime = ext === 'jpg' ? 'jpeg' : ext;
+      return `data:image/${mime};base64,${fs.readFileSync(localLogoPath).toString('base64')}`;
+    }
+  }
+  return resolved;
+}
 const TECHBEEPS_LOGO_REGEX = /https:\/\/assets\.unlayer\.com\/projects\/0\/1732090350147-logo\.png(\?[^"'\s>]*)?/gi;
 const { formatAmsterdamDate, formatAmsterdamTime } = require('./timezoneUtil');
 
@@ -53,8 +72,10 @@ function formatAddressString(addr) {
  * Normalizes company details object so both prefixed and standard keys resolve cleanly.
  */
 function resolveCompanyLogoUrl(rawLogo) {
-  const logo = (rawLogo || '').trim();
-  if (!logo) return DEFAULT_R2_LOGO;
+  let logo = (rawLogo || '').trim();
+  if (!logo || logo === LEGACY_R2_LOGO) {
+    logo = DEFAULT_LOCAL_LOGO;
+  }
   if (/^(https?:\/\/|data:image\/)/i.test(logo)) return logo;
   const backendOrigin = (process.env.BACKEND_PUBLIC_URL || process.env.API_BASE_URL || '').replace(/\/+$/, '');
   if (logo.startsWith('/') && backendOrigin) {
@@ -276,7 +297,10 @@ function renderEmailTemplate(htmlContent, context = {}) {
 }
 
 module.exports = {
+  resolveCompanyLogoUrl,
+  inlineLocalLogoDataUri,
   DEFAULT_R2_LOGO,
+  DEFAULT_LOCAL_LOGO,
   formatDutchDate,
   formatTime,
   formatAddressString,

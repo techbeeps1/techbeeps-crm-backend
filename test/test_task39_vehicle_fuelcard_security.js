@@ -73,8 +73,8 @@ async function runTask39Tests() {
     if (fetchedRaw.fuelCard.cvc !== undefined || fetchedRaw.fuelCard.pincode !== undefined) {
       throw new Error(`Security Violation: CVC or PIN was stored in DB! cvc=${fetchedRaw.fuelCard.cvc}, pincode=${fetchedRaw.fuelCard.pincode}`);
     }
-    if (fetchedRaw.fuelCard.supplier !== 'Shell Fleet Card' || fetchedRaw.fuelCard.cardNumber !== '1111222233334444') {
-      throw new Error('Safe fields (supplier, cardNumber) were not saved correctly.');
+    if (fetchedRaw.fuelCard.supplier !== 'Shell Fleet Card' || fetchedRaw.fuelCard.cardNumber !== '**** **** **** 4444') {
+      throw new Error('Safe fields (supplier, masked last-4 cardNumber) were not saved correctly.');
     }
     console.log('✓ TEST 1 PASSED: Vehicle schema strictly rejects CVC and PIN code.');
 
@@ -111,7 +111,7 @@ async function runTask39Tests() {
     if (fetchedCreated.fuelCard.cvc !== undefined || fetchedCreated.fuelCard.pincode !== undefined || fetchedCreated.fuelCard.pin !== undefined) {
       throw new Error(`Security Violation: Controller failed to strip CVC/PIN on creation!`);
     }
-    if (fetchedCreated.fuelCard.supplier !== 'BP Plus Card' || fetchedCreated.fuelCard.cardNumber !== '5555666677778888') {
+    if (fetchedCreated.fuelCard.supplier !== 'BP Plus Card' || fetchedCreated.fuelCard.cardNumber !== '**** **** **** 8888') {
       throw new Error('Safe fuelCard data was not preserved on creation.');
     }
     console.log('✓ TEST 2 PASSED: Controller successfully strips sensitive CVC/PIN on vehicle creation.');
@@ -144,7 +144,7 @@ async function runTask39Tests() {
     if (fetchedUpdated.fuelCard.cvc !== undefined || fetchedUpdated.fuelCard.pincode !== undefined) {
       throw new Error(`Security Violation: Controller failed to strip CVC/PIN on update!`);
     }
-    if (fetchedUpdated.fuelCard.supplier !== 'TotalEnergies Card' || fetchedUpdated.fuelCard.cardNumber !== '9999888877776666') {
+    if (fetchedUpdated.fuelCard.supplier !== 'TotalEnergies Card' || fetchedUpdated.fuelCard.cardNumber !== '**** **** **** 6666') {
       throw new Error('Safe fuelCard updated data was not preserved.');
     }
     console.log('✓ TEST 3 PASSED: Controller successfully strips sensitive CVC/PIN on vehicle update.');

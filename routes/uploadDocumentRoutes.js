@@ -187,6 +187,7 @@ const authorizeDocumentList = async (req, res, next) => {
 
 router.get("/documentList", authorizeDocumentList, uploadDocumentController.documentList);
 router.get("/document/presigned/:id", uploadDocumentController.getPresignedUrl);
+router.get("/document/stream/:id", uploadDocumentController.streamDocument);
 router.delete("/documents/:id", uploadDocumentController.deleteDocument);
 router.get("/document/:filename(*)", uploadDocumentController.downloadFile);
 

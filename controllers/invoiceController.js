@@ -714,20 +714,11 @@ const resolveChromePath = () => {
 
 async function generatePdf(htmlContent, data) {
   const { isDutchCustomer } = require('../utils/dutchLocaleUtil');
-  const { normalizeCompany } = require('../utils/emailTemplateUtil');
-  const fs = require('fs');
-  const path = require('path');
+  const { normalizeCompany, inlineLocalLogoDataUri } = require('../utils/emailTemplateUtil');
   const isNl = isDutchCustomer(data?.customer);
 
   const normalizedCompany = normalizeCompany(data?.company);
-  if (normalizedCompany.logoUrl && normalizedCompany.logoUrl.startsWith('/uploads/')) {
-    const localLogoPath = path.join(__dirname, '..', normalizedCompany.logoUrl);
-    if (fs.existsSync(localLogoPath)) {
-      const ext = path.extname(localLogoPath).toLowerCase().replace('.', '') || 'png';
-      const mime = ext === 'jpg' ? 'jpeg' : ext;
-      normalizedCompany.logoUrl = `data:image/${mime};base64,${fs.readFileSync(localLogoPath).toString('base64')}`;
-    }
-  }
+  normalizedCompany.logoUrl = inlineLocalLogoDataUri(normalizedCompany.logoUrl);
   data = { ...data, company: normalizedCompany, logoUrl: normalizedCompany.logoUrl };
 
   const { generateBtwSpecificationHtml, generatePaymentInstructionsHtml, generateTotalsBreakdownHtml, sanitizeLegalPdfHtml, formatCurrencyForPdf } = require('../utils/statutoryInvoice');

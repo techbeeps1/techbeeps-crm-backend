@@ -1,10 +1,26 @@
 const Vehicle = require('../../models/Resources/vehicle');
+const { maskFuelCardNumber } = Vehicle;
 
 const normalizeLicensePlate = (plate) =>
   String(plate || '')
     .replace(/[\s-]+/g, '')
     .toUpperCase()
     .trim();
+
+const sanitizeVehicleResponse = (doc) => {
+  if (!doc) return doc;
+  const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  if (obj.fuelCard && typeof obj.fuelCard === 'object') {
+    obj.fuelCard = { ...obj.fuelCard };
+    delete obj.fuelCard.cvc;
+    delete obj.fuelCard.pincode;
+    delete obj.fuelCard.pin;
+    if (obj.fuelCard.cardNumber !== undefined && obj.fuelCard.cardNumber !== null && obj.fuelCard.cardNumber !== '') {
+      obj.fuelCard.cardNumber = maskFuelCardNumber(obj.fuelCard.cardNumber);
+    }
+  }
+  return obj;
+};
 
 const cleanVehiclePayload = (data) => {
   const cleaned = { ...data };
@@ -33,30 +49,7 @@ const cleanVehiclePayload = (data) => {
     }
   }
 
-const maskFuelCardNumber = (raw) => {
-  if (raw === undefined || raw === null) return '';
-  const digits = String(raw).replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.length < 4) return '****';
-  return `**** **** **** ${digits.slice(-4)}`;
-};
-
-const sanitizeVehicleResponse = (doc) => {
-  if (!doc) return doc;
-  const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
-  if (obj.fuelCard && typeof obj.fuelCard === 'object') {
-    obj.fuelCard = { ...obj.fuelCard };
-    delete obj.fuelCard.cvc;
-    delete obj.fuelCard.pincode;
-    delete obj.fuelCard.pin;
-    if (obj.fuelCard.cardNumber !== undefined && obj.fuelCard.cardNumber !== null && obj.fuelCard.cardNumber !== '') {
-      obj.fuelCard.cardNumber = maskFuelCardNumber(obj.fuelCard.cardNumber);
-    }
-  }
-  return obj;
-};
-
-// Strip unnecessary and sensitive Fuel Card PIN, CVC & full card number (Task 39)
+  // Strip unnecessary and sensitive Fuel Card PIN, CVC & full card number (Task 39)
   if (cleaned.fuelCard) {
     cleaned.fuelCard = { ...cleaned.fuelCard };
     delete cleaned.fuelCard.cvc;
@@ -150,7 +143,14 @@ exports.updateVehicleById = async (req, res) => {
         });
       }
     }
-    const updatedVehicle = await Vehicle.findByIdAndUpdate(req.params.id, cleanedData, { new: true, runValidators: true });
+    const updatedVehicle = await Vehicle.findByIdAndUpdate(
+      req.params.id,
+      {
+        $set: cleanedData,
+        $unset: { 'fuelCard.cvc': 1, 'fuelCard.pincode': 1, 'fuelCard.pin': 1 },
+      },
+      { new: true, runValidators: true }
+    );
     if (!updatedVehicle) return res.status(404).json({ message: "Vehicle not found" });
     res.status(200).json(sanitizeVehicleResponse(updatedVehicle));
   } catch (error) {

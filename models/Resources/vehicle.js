@@ -8,10 +8,18 @@ const MaintenanceSchema = new mongoose.Schema({
   maintenanceRequired: { type: Date, default: null },
 });
 
-// Fuel Card Schema (Sensitive PIN & CVC removed for PCI-DSS & compliance)
+const maskFuelCardNumber = (raw) => {
+  if (raw === undefined || raw === null) return '';
+  const digits = String(raw).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length < 4) return '****';
+  return `**** **** **** ${digits.slice(-4)}`;
+};
+
+// Fuel Card Schema (Sensitive PIN & CVC removed for PCI-DSS & compliance; at most last 4 digits kept)
 const FuelCardSchema = new mongoose.Schema({
   supplier: { type: String },
-  cardNumber: { type: String },
+  cardNumber: { type: String, set: maskFuelCardNumber },
 });
 
 // Vehicle Schema
@@ -47,4 +55,6 @@ VehicleSchema.index(
   }
 );
 
-module.exports = mongoose.model('Vehicle', VehicleSchema);
+const VehicleModel = mongoose.model('Vehicle', VehicleSchema);
+VehicleModel.maskFuelCardNumber = maskFuelCardNumber;
+module.exports = VehicleModel;

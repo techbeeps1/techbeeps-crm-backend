@@ -36,7 +36,7 @@ const APPROVED_COMPANY_DETAILS = {
   bankName: '',
   iban: '',
   bic: '',
-  logoUrl: 'https://pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f.r2.dev/logos/universal_movers_logo.png',
+  logoUrl: '/uploads/universal_movers_logo.png',
 };
 
 const { formatAmsterdamDate } = require('./timezoneUtil');

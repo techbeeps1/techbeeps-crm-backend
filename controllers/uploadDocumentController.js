@@ -111,7 +111,10 @@ exports.documentList = async (req, res) => {
         }
         return {
           ...doc,
+          path: key || undefined,
+          name: key || undefined,
           presignedUrl,
+          downloadUrl: `/api/document/stream/${doc._id}`,
           isPrivate: true,
         };
       })
@@ -180,6 +183,64 @@ exports.getPresignedUrl = async (req, res) => {
   }
 };
 
+
+// Authenticated proxy stream (never exposes R2 URLs; enforces CRM session & permission on every download)
+exports.streamDocument = async (req, res) => {
+  const { id } = req.params;
+  try {
+    if (!req.user) {
+      return res.status(401).json({ message: "Authentication required" });
+    }
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid document ID" });
+    }
+    const document = await Document.findById(id);
+    if (!document) {
+      return res.status(404).json({ message: "Document not found" });
+    }
+
+    const allowed = await canAccessDocument(req.user, document, "read");
+    if (!allowed) {
+      return res.status(403).json({ message: "Not authorized to access this document" });
+    }
+
+    const key = extractSafeStorageKey(document);
+    if (!key) {
+      return res.status(404).json({ message: "Document storage key not found" });
+    }
+
+    const command = new GetObjectCommand({
+      Bucket: process.env.R2_BUCKET_NAME,
+      Key: key,
+    });
+    const obj = await s3Client.send(command);
+    const bytes = obj?.Body?.transformToByteArray
+      ? Buffer.from(await obj.Body.transformToByteArray())
+      : await new Promise((resolve, reject) => {
+          const chunks = [];
+          obj.Body.on("data", (chunk) => chunks.push(chunk));
+          obj.Body.on("end", () => resolve(Buffer.concat(chunks)));
+          obj.Body.on("error", reject);
+        });
+
+    const safeDownloadName = String(document.fileName || key.split("/").pop() || "document").replace(/["\r\n]/g, "_");
+    res.set({
+      "Content-Type": obj.ContentType || "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${safeDownloadName}"`,
+      "Content-Length": bytes.length,
+      "Cache-Control": "private, no-store",
+    });
+    return res.status(200).send(bytes);
+  } catch (error) {
+    if (error?.name === "NoSuchKey" || error?.Code === "NoSuchKey" || error?.$metadata?.httpStatusCode === 404) {
+      return res.status(404).json({ message: "Document file not found in storage" });
+    }
+    console.error("Error streaming document:", error);
+    return res.status(500).json({
+      message: "Error streaming document",
+    });
+  }
+};
 
 // Download File (Restricted: only signs keys backed by an authorized Document record in MongoDB)
 exports.downloadFile = async (req, res) => {
