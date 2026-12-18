@@ -1,6 +1,63 @@
 const LEGACY_R2_LOGO = 'https://pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f.r2.dev/logos/universal_movers_logo.png';
+const LEGACY_R2_LOGO_REGEX = /https:\/\/pub-5a1825f2dbec4d2eb0b6c533f4b0fa5f\.r2\.dev\/logos\/universal_movers_logo\.png(\?[^"'\s>]*)?/gi;
 const DEFAULT_LOCAL_LOGO = '/uploads/universal_movers_logo.png';
 const DEFAULT_R2_LOGO = DEFAULT_LOCAL_LOGO;
+
+function resolveLocalUploadPath(rawUrl) {
+  const fs = require('fs');
+  const path = require('path');
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  const effectiveUrl = trimmed === LEGACY_R2_LOGO || LEGACY_R2_LOGO_REGEX.test(trimmed)
+    ? DEFAULT_LOCAL_LOGO
+    : trimmed;
+  LEGACY_R2_LOGO_REGEX.lastIndex = 0;
+
+  const match = effectiveUrl.match(/\/uploads\/([^?#\s"']+)/i);
+  if (match && match[1] && !match[1].includes('..')) {
+    const filePath = path.join(__dirname, '..', 'uploads', match[1]);
+    if (fs.existsSync(filePath)) {
+      return filePath;
+    }
+  }
+  return null;
+}
+
+/**
+ * Rewrites local /uploads/ image src URLs inside outgoing SMTP HTML to cid:
+ * references and attaches the files inline so Gmail/Outlook render logos even
+ * when R2 is private or BACKEND_PUBLIC_URL points to localhost.
+ */
+function prepareSmtpInlineLogos(htmlContent) {
+  const path = require('path');
+  if (!htmlContent || typeof htmlContent !== 'string') {
+    return { html: htmlContent || '', inlineAttachments: [] };
+  }
+
+  const inlineAttachments = [];
+  const fileToCid = new Map();
+  let cidSeq = 1;
+
+  const html = htmlContent.replace(/(<img\b[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'][^>]*>)/gi, (full, prefix, srcVal, suffix) => {
+    const localPath = resolveLocalUploadPath(srcVal);
+    if (!localPath) return full;
+
+    let cid = fileToCid.get(localPath);
+    if (!cid) {
+      cid = `um-inline-logo-${cidSeq++}@universalmovers.local`;
+      fileToCid.set(localPath, cid);
+      inlineAttachments.push({
+        filename: path.basename(localPath),
+        path: localPath,
+        cid,
+        contentDisposition: 'inline',
+      });
+    }
+    return `${prefix}cid:${cid}${suffix}`;
+  });
+
+  return { html, inlineAttachments };
+}
 
 function inlineLocalLogoDataUri(logoUrl) {
   const fs = require('fs');
@@ -181,8 +238,10 @@ function renderEmailTemplate(htmlContent, context = {}) {
 
   const activeLogo = normalizedComp.logoUrl || DEFAULT_R2_LOGO;
 
-  // 1. Automatically replace hardcoded Techbeeps unlayer logo with the active Cloudflare R2 logo
-  let rendered = htmlContent.replace(TECHBEEPS_LOGO_REGEX, activeLogo);
+  // 1. Automatically replace hardcoded Techbeeps / disabled R2 logo URLs with active logo
+  let rendered = htmlContent
+    .replace(TECHBEEPS_LOGO_REGEX, activeLogo)
+    .replace(LEGACY_R2_LOGO_REGEX, activeLogo);
 
   const invId = inv._id || inv.id || '';
   // Never expose raw database ObjectId in customer quote acceptance links (UM3-012)
@@ -299,6 +358,7 @@ function renderEmailTemplate(htmlContent, context = {}) {
 module.exports = {
   resolveCompanyLogoUrl,
   inlineLocalLogoDataUri,
+  prepareSmtpInlineLogos,
   DEFAULT_R2_LOGO,
   DEFAULT_LOCAL_LOGO,
   formatDutchDate,

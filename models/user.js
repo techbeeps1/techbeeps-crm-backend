@@ -39,6 +39,9 @@ const userSchema = new mongoose.Schema({
   twoFactorEnabled: { type: Boolean, default: false },
   twoFactorSecret: { type: String, select: false },
   twoFactorPendingSecret: { type: String, select: false },
+  inviteTokenHash: { type: String, select: false },
+  inviteExpiresAt: { type: Date, select: false },
+  passwordPending: { type: Boolean, default: false },
 
 }, { timestamps: true });
 

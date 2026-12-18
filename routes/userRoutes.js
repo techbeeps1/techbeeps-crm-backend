@@ -1,13 +1,18 @@
 const express = require('express');
-const { registerUser, loginUser, logoutUser, getSession, setupTwoFactor, verifySetupTwoFactor, disableTwoFactor, verifyLoginTwoFactor, ProfileUser, Allusers, Allemployees, DeleteUser, ResetPassword, UpdateDetails, MakeAdmin } = require('../controllers/userController');
+const { registerUser, inviteEmployee, resendEmployeeInvite, getInviteStatus, setPasswordFromInvite, loginUser, logoutUser, getSession, setupTwoFactor, verifySetupTwoFactor, disableTwoFactor, verifyLoginTwoFactor, ProfileUser, Allusers, Allemployees, DeleteUser, ResetPassword, UpdateDetails, MakeAdmin } = require('../controllers/userController');
 const authMiddleware = require('../middlewares/authMiddlerware');
 const { optionalAuthMiddleware } = require('../middlewares/authMiddlerware');
 const roleMiddleware = require('../middlewares/roleMiddleware');
+const { permissionMiddleware } = roleMiddleware;
 const { authLimiter } = require('../middlewares/rateLimiter');
 
 const router = express.Router();
 
 router.post('/register', authLimiter, optionalAuthMiddleware, registerUser);
+router.post('/invite', authMiddleware, permissionMiddleware('HRM'), inviteEmployee);
+router.post('/resend-invite/:id', authMiddleware, permissionMiddleware('HRM'), resendEmployeeInvite);
+router.get('/invite-status', authLimiter, getInviteStatus);
+router.post('/set-password', authLimiter, setPasswordFromInvite);
 router.post('/login', authLimiter, loginUser);
 router.post('/2fa/verify-login', authLimiter, verifyLoginTwoFactor);
 router.post('/2fa/setup', authMiddleware, setupTwoFactor);

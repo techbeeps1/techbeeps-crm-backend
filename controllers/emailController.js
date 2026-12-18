@@ -8,7 +8,7 @@ const jobSchedule = require('../models/jobSchedule');
 const Email = require('../models/Email/email');
 const User = require('../models/user');
 const { renderEmailTemplate } = require('../utils/emailTemplateUtil');
-const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
+const { dispatchOutboxEmail, EMAIL_EVENTS, stripPasswordFields } = require('../utils/emailOutboxService');
 
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
@@ -114,13 +114,11 @@ exports.verifyOtp = async (req, res) => {
 };
 
 exports.sendEmail = async (req, res) => {
-    const { emailTemplateId, extraData = {}, job, customerId, subject, eventType: reqEventType, customHtml, body, htmlContent } = req.body;
+    const { emailTemplateId, job, customerId, subject, eventType: reqEventType, customHtml, body, htmlContent } = req.body;
+    const extraData = stripPasswordFields(req.body.extraData || {});
     const idempotencyKey = req.headers['x-idempotency-key'] || req.body.idempotencyKey;
 
     // Defense-in-depth: Never allow plaintext passwords in email payloads or outbox records
-    if (extraData && typeof extraData === 'object') {
-        delete extraData.password;
-    }
     if (req.body && req.body.password) {
         delete req.body.password;
     }

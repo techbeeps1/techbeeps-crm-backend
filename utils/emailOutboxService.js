@@ -6,7 +6,7 @@ const AppSettings = require('../models/appSettingModel');
 const Reporting = require('../models/reporting');
 const CompanyDetails = require('../models/companyModel');
 const { calculateInvoiceBalance } = require('./financialLedger');
-const { renderEmailTemplate, formatDutchDate, formatTime } = require('./emailTemplateUtil');
+const { renderEmailTemplate, formatDutchDate, formatTime, prepareSmtpInlineLogos } = require('./emailTemplateUtil');
 const { isDutchCustomer } = require('./dutchLocaleUtil');
 
 function getDutchFallbackTemplateHtml(eventType) {
@@ -58,8 +58,30 @@ const EMAIL_EVENTS = {
   CREDIT_NOTE_ISSUED: 'CREDIT_NOTE_ISSUED',
   PAYMENT_REVERSED: 'PAYMENT_REVERSED',
   POST_MOVE_THANKYOU: 'POST_MOVE_THANKYOU',
+  EMPLOYEE_INVITE: 'EMPLOYEE_INVITE',
   GENERAL_COMMUNICATION: 'GENERAL_COMMUNICATION',
 };
+
+const SENSITIVE_PASSWORD_KEYS = new Set(['password', 'newpassword', 'confirmpassword', 'currentpassword']);
+
+function stripPasswordFields(value, seen = new WeakSet()) {
+  if (!value || typeof value !== 'object') return value;
+  if (value instanceof Date || Buffer.isBuffer(value)) return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => stripPasswordFields(item, seen));
+  }
+  const plain = typeof value.toObject === 'function' ? value.toObject() : { ...value };
+  for (const key of Object.keys(plain)) {
+    if (SENSITIVE_PASSWORD_KEYS.has(String(key).toLowerCase())) {
+      delete plain[key];
+    } else if (plain[key] && typeof plain[key] === 'object') {
+      plain[key] = stripPasswordFields(plain[key], seen);
+    }
+  }
+  return plain;
+}
 
 /**
  * Staging Mail Sink: captures delivered messages for verification and test evidence.
@@ -343,6 +365,26 @@ async function resolveTemplateForEvent(eventType, requestedTemplateId = null, ap
       break;
     }
 
+    case EMAIL_EVENTS.EMPLOYEE_INVITE: {
+      const inviteTplId = settings?.emailTemplates?.employeeInvite || settings?.emailTemplates?.employeeWelcome;
+      if (inviteTplId && mongoose.Types.ObjectId.isValid(inviteTplId)) {
+        templateDoc = await Reporting.findById(inviteTplId);
+      }
+      if (!templateDoc) {
+        templateDoc = await Reporting.findOne({ name: { $regex: /Employee Invite|Set Password|Employee Welcome/i }, status: 'Enable' });
+      }
+      // Security guard: never use a legacy template that still embeds a plaintext password placeholder
+      if (templateDoc?.htmlContent && /{{\s*(data\.|extraData\.)?password\s*}}/i.test(templateDoc.htmlContent)) {
+        console.warn('[UM3-009 GUARD] Ignoring legacy employee template containing plaintext password placeholder.');
+        return null;
+      }
+      return templateDoc;
+    }
+
+    case EMAIL_EVENTS.CREDIT_NOTE_ISSUED:
+    case EMAIL_EVENTS.PAYMENT_REVERSED:
+      return null;
+
     default:
       break;
   }
@@ -421,11 +463,12 @@ async function dispatchOutboxEmail(options = {}) {
     subject: customSubject,
     emailTemplateId = null,
     customHtml = null,
-    context = {},
+    context: rawContext = {},
     attachments = [],
     idempotencyKey = null,
     forceSink = false,
   } = options;
+  const context = stripPasswordFields(rawContext) || {};
 
   const ccList = (Array.isArray(rawCc) ? rawCc : String(rawCc || '').split(/[,;]/))
     .map(e => String(e || '').trim())
@@ -562,6 +605,30 @@ async function dispatchOutboxEmail(options = {}) {
       ? `<p>Dear {{customer.firstName}},</p><p>Please find attached Credit Note <strong>#{{extraData.documentNumber}}</strong> dated <strong>{{extraData.documentDate}}</strong> for Invoice <strong>#{{invoice.index}}</strong> in the amount of <strong>{{currencySymbol}} {{extraData.amount}}</strong>.</p><p>Reason: {{extraData.reason}}</p><p>Kind regards,<br/>{{company.companyName}}</p>`
       : eventType === EMAIL_EVENTS.PAYMENT_REVERSED
       ? `<p>Dear {{customer.firstName}},</p><p>Please find attached Payment Reversal Notice <strong>#{{extraData.documentNumber}}</strong> dated <strong>{{extraData.documentDate}}</strong> for Invoice <strong>#{{invoice.index}}</strong> in the amount of <strong>{{currencySymbol}} {{extraData.amount}}</strong>.</p><p>Reason: {{extraData.reason}}</p><p>Kind regards,<br/>{{company.companyName}}</p>`
+      : eventType === EMAIL_EVENTS.EMPLOYEE_INVITE
+      ? `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background-color: #f8fafc; padding: 24px 12px;">
+          <div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
+            <div style="background-color: #1c2434; padding: 22px 24px; text-align: center;">
+              <img src="{{company.logoUrl}}" alt="{{company.companyName}}" style="max-height: 48px; width: auto; display: inline-block;" />
+            </div>
+            <div style="padding: 28px 28px 20px; color: #1e293b; line-height: 1.6; font-size: 14px;">
+              <h2 style="margin: 0 0 8px; font-size: 20px; color: #0f172a; text-align: center;">Welcome to {{company.companyName}}</h2>
+              <p style="margin: 0 0 20px; font-size: 13px; color: #64748b; text-align: center;">Activate Your Employee Account</p>
+              <p style="margin: 0 0 12px;"><strong>Dear {{extraData.username}},</strong></p>
+              <p style="margin: 0 0 14px;">Your employee account has been created with the role <strong>{{extraData.role}}</strong>.</p>
+              <p style="margin: 0 0 20px;">Please click the button below to choose your own password and activate your account. This invite link will expire in <strong>{{extraData.expiresHours}} hours</strong>.</p>
+              <div style="text-align: center; margin: 24px 0;">
+                <a href="{{extraData.setPasswordUrl}}" style="display: inline-block; padding: 12px 26px; background-color: #3c50e0; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px;">Set Your Password</a>
+              </div>
+              <p style="font-size: 12px; color: #64748b; word-break: break-all;">If the button does not work, copy and paste this link into your browser:<br/><a href="{{extraData.setPasswordUrl}}" style="color: #3c50e0;">{{extraData.setPasswordUrl}}</a></p>
+              <div style="margin-top: 24px; padding: 14px 16px; background-color: #f8fafc; border-left: 3px solid #3c50e0; font-size: 12px; color: #334155;">
+                <strong>Contact:</strong><br/>
+                {{company.companyName}}<br/>
+                Email: {{company.companyEmail}} | Phone: {{company.companyPhone}}
+              </div>
+            </div>
+          </div>
+        </div>`
       : `<p>${isNl ? 'Beste' : 'Dear'} {{customer.firstName}},</p><p>${isNl ? 'Bericht betreffende' : 'Notice regarding'} ${eventType}.</p>`;
   const templateHtml =
     customHtml && String(customHtml).trim()
@@ -668,6 +735,9 @@ async function dispatchOutboxEmail(options = {}) {
         case EMAIL_EVENTS.POST_MOVE_THANKYOU:
           finalSubject = `Thank You for Choosing ${compName}!`;
           break;
+        case EMAIL_EVENTS.EMPLOYEE_INVITE:
+          finalSubject = `Welcome to ${compName} — Set Your Password`;
+          break;
         default:
           finalSubject = `${compName} Notification`;
       }
@@ -761,18 +831,23 @@ async function dispatchOutboxEmail(options = {}) {
         },
       });
 
+      const { html: smtpHtml, inlineAttachments } = prepareSmtpInlineLogos(renderedHtml);
+
       const mailOptions = {
         from: fromHeader,
         replyTo: replyToAddress,
         to: recipient,
         ...(ccList.length > 0 ? { cc: ccList } : {}),
         subject: finalSubject,
-        html: renderedHtml,
-        attachments: attachments.map(a => ({
-          filename: a.filename,
-          content: a.content,
-          contentType: a.contentType || 'application/pdf',
-        })),
+        html: smtpHtml,
+        attachments: [
+          ...attachments.map(a => ({
+            filename: a.filename,
+            content: a.content,
+            contentType: a.contentType || 'application/pdf',
+          })),
+          ...inlineAttachments,
+        ],
       };
 
       const info = await transporter.sendMail(mailOptions);
@@ -851,6 +926,7 @@ async function dispatchOutboxEmail(options = {}) {
 
 module.exports = {
   EMAIL_EVENTS,
+  stripPasswordFields,
   stagingMailSink,
   getStagingMailSink,
   clearStagingMailSink,

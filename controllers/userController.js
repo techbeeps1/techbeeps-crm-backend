@@ -4,11 +4,13 @@ const Employability = require("../models/employabilityModel");
 const Availability = require("../models/availabilityModel");
 const LeaveRequest = require("../models/LeaveRequest");
 const bcrypt = require("bcrypt");
+const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const Otp = require("../models/otpModel");
 const Vehicle = require('../models/Resources/vehicle');
 const Appointment = require('../models/appointmentModel');
 const { validatePasswordPolicy } = require('../utils/passwordPolicy');
+const { dispatchOutboxEmail, EMAIL_EVENTS } = require('../utils/emailOutboxService');
 const QRCode = require('qrcode');
 const {
   generateTotpSecret,
@@ -145,6 +147,238 @@ const registerUser = async (req, res) => {
   }
 };
 
+const INVITE_EXPIRY_HOURS = 48;
+
+function resolveFrontendOrigin(req) {
+  const configured = (process.env.FRONTEND_URL || process.env.CLIENT_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const origin = (req?.headers?.origin || '').trim().replace(/\/+$/, '');
+  if (origin && /^https?:\/\//i.test(origin)) return origin;
+  return 'https://universal-movers-front.vercel.app';
+}
+
+async function issueEmployeeInvite(user, req) {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  user.inviteTokenHash = tokenHash;
+  user.inviteExpiresAt = new Date(Date.now() + INVITE_EXPIRY_HOURS * 60 * 60 * 1000);
+  user.passwordPending = true;
+  await user.save();
+
+  const setPasswordUrl = `${resolveFrontendOrigin(req)}/set-password?token=${rawToken}`;
+  const dispatchResult = await dispatchOutboxEmail({
+    eventType: EMAIL_EVENTS.EMPLOYEE_INVITE,
+    recipient: user.email,
+    context: {
+      extraData: {
+        email: user.email,
+        username: user.username,
+        role: user.role,
+        setPasswordUrl,
+        expiresHours: INVITE_EXPIRY_HOURS,
+      },
+    },
+  });
+  return { dispatchResult };
+}
+
+const inviteEmployee = async (req, res) => {
+  const {
+    username,
+    email,
+    role,
+    access,
+    gender,
+    language,
+    dob,
+    telephone,
+    postCode,
+    houseNumber,
+    addition,
+    street,
+    city,
+    country,
+    inservice,
+    outofservice,
+    trailPeriod,
+    contract,
+    drivingLicense,
+    skills,
+    documentNumber,
+  } = req.body;
+
+  try {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanUsername = String(username || '').trim();
+    if (!cleanUsername) {
+      return res.status(400).json({ msg: 'Employee name is required' });
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ msg: 'A valid email address is required' });
+    }
+
+    const existing = await User.findOne({ email: cleanEmail });
+    if (existing) {
+      return res.status(400).json({ msg: 'User already exists' });
+    }
+
+    const requesterRole = String(req.user?.role || '').toLowerCase();
+    const isAdminRequester = requesterRole === 'admin' || requesterRole === 'superadmin';
+    if (String(role || '').toLowerCase() === 'admin' && !isAdminRequester) {
+      return res.status(403).json({ msg: 'Only Administrators can invite an Admin user.' });
+    }
+
+    // Generate an unusable high-entropy placeholder hash; employee sets their real password via invite link
+    const unusableSecret = crypto.randomBytes(32).toString('hex');
+    const hashedPlaceholder = await bcrypt.hash(unusableSecret, 10);
+
+    const allowedRoles = ['Admin', 'Staff', 'Agent', 'Driver'];
+    const finalRole = allowedRoles.includes(role) ? role : 'Staff';
+    const finalAccess = (Array.isArray(access) && access.length > 0)
+      ? access
+      : (finalRole === 'Admin' ? ALL_CRM_MODULES : ['Dashboard']);
+
+    const newUser = new User({
+      username: cleanUsername,
+      email: cleanEmail,
+      password: hashedPlaceholder,
+      passwordPending: true,
+      role: finalRole,
+      access: finalAccess,
+      gender: gender || undefined,
+      language: language || undefined,
+      dob: dob ? new Date(dob) : undefined,
+      telephone: telephone || undefined,
+      postCode: postCode || undefined,
+      houseNumber: houseNumber || undefined,
+      addition: addition || undefined,
+      street: street || undefined,
+      city: city || undefined,
+      country: country || undefined,
+      inservice: inservice ? new Date(inservice) : undefined,
+      outofservice: outofservice ? new Date(outofservice) : undefined,
+      trailPeriod: trailPeriod !== undefined && !isNaN(Number(trailPeriod)) ? Number(trailPeriod) : undefined,
+      contract: contract || undefined,
+      drivingLicense: Array.isArray(drivingLicense) ? drivingLicense : [],
+      skills: Array.isArray(skills) ? skills : [],
+      documentNumber: documentNumber || undefined,
+      isActive: true,
+      isRestricted: false,
+    });
+
+    const { dispatchResult } = await issueEmployeeInvite(newUser, req);
+    const userResponse = newUser.toObject();
+    delete userResponse.password;
+    delete userResponse.inviteTokenHash;
+    delete userResponse.inviteExpiresAt;
+    delete userResponse.twoFactorSecret;
+    delete userResponse.twoFactorPendingSecret;
+
+    return res.status(201).json({
+      msg: dispatchResult?.success
+        ? 'Employee invited successfully. Set-password link sent via email.'
+        : 'Employee created, but invite email could not be sent. Use Resend Invite.',
+      user: userResponse,
+      emailDispatched: Boolean(dispatchResult?.success),
+      emailError: dispatchResult?.success ? undefined : (dispatchResult?.message || 'Email dispatch failed'),
+    });
+  } catch (err) {
+    console.error('[inviteEmployee error]', err);
+    return res.status(500).json({ msg: 'Server error' });
+  }
+};
+
+const resendEmployeeInvite = async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) {
+      return res.status(404).json({ msg: 'Employee not found' });
+    }
+    if (!user.passwordPending) {
+      return res.status(400).json({ msg: 'Employee has already activated their password.' });
+    }
+    const { dispatchResult } = await issueEmployeeInvite(user, req);
+    if (!dispatchResult?.success) {
+      return res.status(dispatchResult?.statusCode || 500).json({
+        msg: dispatchResult?.message || 'Failed to send invite email',
+      });
+    }
+    return res.status(200).json({
+      msg: 'Invite email resent successfully.',
+      emailDispatched: true,
+    });
+  } catch (err) {
+    console.error('[resendEmployeeInvite error]', err);
+    return res.status(500).json({ msg: 'Server error' });
+  }
+};
+
+const getInviteStatus = async (req, res) => {
+  try {
+    const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    if (!rawToken || rawToken.length < 16) {
+      return res.status(400).json({ valid: false, msg: 'Invalid or missing invite token.' });
+    }
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const user = await User.findOne({
+      inviteTokenHash: tokenHash,
+      inviteExpiresAt: { $gt: new Date() },
+      passwordPending: true,
+    }).select('username email role');
+
+    if (!user) {
+      return res.status(400).json({ valid: false, msg: 'This invite link is invalid or has expired.' });
+    }
+    return res.status(200).json({
+      valid: true,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+    });
+  } catch (err) {
+    console.error('[getInviteStatus error]', err);
+    return res.status(500).json({ valid: false, msg: 'Server error' });
+  }
+};
+
+const setPasswordFromInvite = async (req, res) => {
+  try {
+    const rawToken = typeof req.body.token === 'string' ? req.body.token.trim() : '';
+    const newPassword = req.body.newPassword;
+    if (!rawToken || rawToken.length < 16) {
+      return res.status(400).json({ msg: 'Invalid or missing invite token.' });
+    }
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const user = await User.findOne({
+      inviteTokenHash: tokenHash,
+      inviteExpiresAt: { $gt: new Date() },
+      passwordPending: true,
+    }).select('+inviteTokenHash +inviteExpiresAt');
+
+    if (!user) {
+      return res.status(400).json({ msg: 'This invite link is invalid or has expired.' });
+    }
+
+    const pwCheck = validatePasswordPolicy(newPassword, { email: user.email, username: user.username });
+    if (!pwCheck.valid) {
+      return res.status(400).json({ msg: pwCheck.message });
+    }
+
+    user.password = await bcrypt.hash(newPassword, 10);
+    user.passwordPending = false;
+    user.inviteTokenHash = undefined;
+    user.inviteExpiresAt = undefined;
+    await user.save();
+
+    return res.status(200).json({
+      msg: 'Password set successfully! You can now sign in.',
+    });
+  } catch (err) {
+    console.error('[setPasswordFromInvite error]', err);
+    return res.status(500).json({ msg: 'Server error' });
+  }
+};
+
 const loginUser = async (req, res) => {
   const { email, password } = req.body;
   try {
@@ -157,6 +391,9 @@ const loginUser = async (req, res) => {
     }
     if (user.outofservice && new Date(user.outofservice) <= new Date()) {
       return res.status(403).json({ msg: "This employee account is out of service." });
+    }
+    if (user.passwordPending) {
+      return res.status(403).json({ msg: "Account setup is pending. Please set your password using the invite link sent to your email." });
     }
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) {
@@ -1026,6 +1263,10 @@ const verifyLoginTwoFactor = async (req, res) => {
 
 module.exports = {
   registerUser,
+  inviteEmployee,
+  resendEmployeeInvite,
+  getInviteStatus,
+  setPasswordFromInvite,
   loginUser,
   logoutUser,
   getSession,

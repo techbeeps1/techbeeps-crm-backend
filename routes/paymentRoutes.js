@@ -32,21 +32,20 @@ const requireFinanceAccess = (req, res, next) => {
   return res.status(403).json({ msg: 'Access denied: Finance privileges required' });
 };
 
-router.use(authMiddleware);
-router.use(requireFinanceAccess);
+const financeAuth = [authMiddleware, requireFinanceAccess];
 
-router.post('/record-payment', roleMiddleware(['Admin', 'Finance']), recordPayment);
-router.post('/payment/reverse/:paymentId', roleMiddleware(['Admin', 'Finance']), reversePayment);
-router.post('/reverse-payment/:paymentId', roleMiddleware(['Admin', 'Finance']), reversePayment);
-router.post('/credit-note', roleMiddleware(['Admin', 'Finance']), issueCreditNote);
-router.post('/issue-credit-note', roleMiddleware(['Admin', 'Finance']), issueCreditNote);
-router.get('/credit-notes/:invoiceId', getCreditNotesByInvoiceId);
-router.get('/credit-note/:paymentId/pdf', downloadLedgerDocumentPdf);
-router.post('/credit-note/:paymentId/send', roleMiddleware(['Admin', 'Finance']), sendLedgerDocumentEmail);
-router.get('/reversal/:paymentId/pdf', downloadLedgerDocumentPdf);
-router.post('/reversal/:paymentId/send', roleMiddleware(['Admin', 'Finance']), sendLedgerDocumentEmail);
-router.get('/payments/:invoiceId', getPaymentsByInvoiceId);
-router.get('/payments', getAllPayments);
-router.get('/financial-audit-log', roleMiddleware(['Admin', 'Finance']), getFinancialAuditLogs);
+router.post('/record-payment', ...financeAuth, roleMiddleware(['Admin', 'Finance']), recordPayment);
+router.post('/payment/reverse/:paymentId', ...financeAuth, roleMiddleware(['Admin', 'Finance']), reversePayment);
+router.post('/reverse-payment/:paymentId', ...financeAuth, roleMiddleware(['Admin', 'Finance']), reversePayment);
+router.post('/credit-note', ...financeAuth, roleMiddleware(['Admin', 'Finance']), issueCreditNote);
+router.post('/issue-credit-note', ...financeAuth, roleMiddleware(['Admin', 'Finance']), issueCreditNote);
+router.get('/credit-notes/:invoiceId', ...financeAuth, getCreditNotesByInvoiceId);
+router.get('/credit-note/:paymentId/pdf', ...financeAuth, downloadLedgerDocumentPdf);
+router.post('/credit-note/:paymentId/send', ...financeAuth, roleMiddleware(['Admin', 'Finance']), sendLedgerDocumentEmail);
+router.get('/reversal/:paymentId/pdf', ...financeAuth, downloadLedgerDocumentPdf);
+router.post('/reversal/:paymentId/send', ...financeAuth, roleMiddleware(['Admin', 'Finance']), sendLedgerDocumentEmail);
+router.get('/payments/:invoiceId', ...financeAuth, getPaymentsByInvoiceId);
+router.get('/payments', ...financeAuth, getAllPayments);
+router.get('/financial-audit-log', ...financeAuth, roleMiddleware(['Admin', 'Finance']), getFinancialAuditLogs);
 
 module.exports = router;
