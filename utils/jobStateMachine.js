@@ -209,6 +209,41 @@ async function validateTransition({
 }
 
 /**
+ * Returns null if the role has global operational access across all jobs,
+ * or an array of JobSchedule ObjectIds assigned to the worker.
+ */
+async function getAssignedJobIdsForWorker(userId, userRole) {
+  if (['Admin', 'Manager', 'Planner', 'HR'].includes(userRole)) {
+    return null;
+  }
+  if (!userId) return [];
+
+  try {
+    const Appointment = mongoose.model('Appointment');
+    const Employability = mongoose.model('Employability');
+
+    const myEmployabilities = await Employability.find({ employeeId: userId }).select('_id').lean();
+    const empIds = myEmployabilities.map((e) => e._id);
+    if (empIds.length === 0) return [];
+
+    const appts = await Appointment.find({
+      assignedEmployees: { $in: empIds },
+      status: { $ne: 'Cancelled' },
+      publicationStatus: { $ne: 'Draft' },
+    }).select('jobId').lean();
+
+    const uniqueIds = new Set();
+    for (const a of appts) {
+      if (a?.jobId) uniqueIds.add(String(a.jobId));
+    }
+    return Array.from(uniqueIds).map((id) => new mongoose.Types.ObjectId(id));
+  } catch (err) {
+    console.error('Error resolving worker assigned jobs:', err.message);
+    return [];
+  }
+}
+
+/**
  * Worker Authorization Check:
  * Verifies if the requesting worker is assigned to this job
  */
@@ -218,34 +253,8 @@ async function isWorkerAssignedToJob(jobId, userId, userRole) {
   }
   if (!userId || !jobId) return false;
 
-  try {
-    const Appointment = mongoose.model('Appointment');
-    const Employability = mongoose.model('Employability');
-
-    const appts = await Appointment.find({
-      jobId,
-      status: { $ne: 'Cancelled' },
-    }).select('assignedEmployees');
-
-    const empIds = [];
-    appts.forEach((a) => {
-      if (Array.isArray(a.assignedEmployees)) {
-        empIds.push(...a.assignedEmployees);
-      }
-    });
-
-    if (empIds.length === 0) return false;
-
-    const assignedCount = await Employability.countDocuments({
-      _id: { $in: empIds },
-      employeeId: userId,
-    });
-
-    return assignedCount > 0;
-  } catch (err) {
-    console.error('Error verifying worker assignment:', err.message);
-    return false;
-  }
+  const assignedJobIds = await getAssignedJobIdsForWorker(userId, userRole);
+  return assignedJobIds.some((id) => String(id) === String(jobId));
 }
 
 module.exports = {
@@ -254,6 +263,7 @@ module.exports = {
   ALLOWED_TRANSITIONS,
   normalizeStatus,
   validateTransition,
+  getAssignedJobIdsForWorker,
   isWorkerAssignedToJob,
 };
 

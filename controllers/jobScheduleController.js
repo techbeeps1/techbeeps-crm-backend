@@ -12,6 +12,7 @@ const {
   CANONICAL_STATUSES,
   normalizeStatus,
   validateTransition,
+  getAssignedJobIdsForWorker,
   isWorkerAssignedToJob,
 } = require("../utils/jobStateMachine");
 
@@ -423,6 +424,15 @@ exports.jobList = async (req, res) => {
     const offer = req.query.offer;
     const invoice = req.query.invoice;
     const filter = {};
+    const assignedJobIds = req.user
+      ? await getAssignedJobIdsForWorker(req.user?.userId || req.user?._id, req.user?.role)
+      : null;
+    if (assignedJobIds !== null) {
+      if (assignedJobIds.length === 0) {
+        return res.json({ jobList: [] });
+      }
+      filter._id = { $in: assignedJobIds };
+    }
     if (customerId) {
       filter.customer = customerId;
     }
@@ -472,7 +482,17 @@ exports.deleteJobSchedule = async (req, res) => {
 exports.searchedJobs = async (req, res) => {
   try {
     const searchTerm = (req.query?.searchTerm || '').toLowerCase().trim();
-    const jobList = await JobSchedule.find()
+    const filter = {};
+    const assignedJobIds = req.user
+      ? await getAssignedJobIdsForWorker(req.user?.userId || req.user?._id, req.user?.role)
+      : null;
+    if (assignedJobIds !== null) {
+      if (assignedJobIds.length === 0) {
+        return res.json([]);
+      }
+      filter._id = { $in: assignedJobIds };
+    }
+    const jobList = await JobSchedule.find(filter)
       .populate('customer', 'firstName lastName email contact mobile')
       .lean();
 
@@ -506,12 +526,22 @@ exports.jobListByCustomerId = async (req, res) => {
       return res.status(400).json({ message: "Valid customerId is required" });
     }
     const customerId = new ObjectId(rawId);
-    const jobListByCustomerId = await JobSchedule.find({
+    const filter = {
       $or: [
         { customer: customerId },
         { selectedCustomer: customerId }
       ]
-    })
+    };
+    const assignedJobIds = req.user
+      ? await getAssignedJobIdsForWorker(req.user?.userId || req.user?._id, req.user?.role)
+      : null;
+    if (assignedJobIds !== null) {
+      if (assignedJobIds.length === 0) {
+        return res.json({ jobListByCustomerId: [] });
+      }
+      filter._id = { $in: assignedJobIds };
+    }
+    const jobListByCustomerId = await JobSchedule.find(filter)
       .populate('customer', 'firstName lastName email contact mobile')
       .populate('package', 'name priceAgree')
       .sort({ createdAt: -1 })

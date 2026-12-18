@@ -285,9 +285,10 @@ exports.getAppointments = async (req, res) => {
       filter.publicationStatus = publicationStatus;
     }
 
-    // Role-based filtering: Non-admins/managers only see appointments assigned to them
+    // Role-based filtering: Non-admins/managers only see published appointments assigned to them
     const privilegedRoles = ['Admin', 'Manager', 'Planner'];
     if (req.user && !privilegedRoles.includes(req.user.role)) {
+      filter.publicationStatus = { $ne: 'Draft' };
       const matchConditions = [];
       if (req.user.userId) {
         matchConditions.push({ employeeId: req.user.userId });
